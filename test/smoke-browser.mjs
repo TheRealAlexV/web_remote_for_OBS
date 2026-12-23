@@ -802,7 +802,7 @@ async function finish (why) {
 	// timedOut synchronously, so the restore still completes and the exit code is still 1.
 
 	try {
-		await restoreIfNeeded(why);
+		await restoreAllIfNeeded(why);
 	} catch (error) {
 		// restoreIfNeeded refuses to claim an unverified restore; the message names the
 		// scene the operator has to put back by hand.
@@ -1258,6 +1258,684 @@ async function runClickGuardChecks () {
 	}
 }
 
+// --- CtrlBox surface / tally / lock checks (L9) -----------------------------
+
+let previewRestore = null;
+
+async function restoreAllIfNeeded (why) {
+	let previewError = null;
+
+	try {
+		await restorePreviewIfNeeded(why);
+	} catch (error) {
+		previewError = error;
+	}
+
+	try {
+		await restoreIfNeeded(why);
+	} catch (error) {
+		if (!previewError)
+			previewError = error;
+	}
+
+	if (previewError)
+		throw previewError;
+}
+
+async function readPreviewSceneFromOBS () {
+	if (!cdp || cdp.closed)
+		return { error: 'the page is no longer reachable' };
+
+	try {
+		const answer = await evaluate(`(async () => {
+			try {
+				if (!window.wrc || typeof window.wrc.call !== 'function')
+					return { error: 'window.wrc.call is not available' };
+				const res = await window.wrc.call('GetCurrentPreviewScene', {});
+				const name = res && (res.currentPreviewSceneName || res.sceneName);
+				if (typeof name !== 'string' || name === '')
+					return { error: 'GetCurrentPreviewScene answered without a preview scene name' };
+				return { name };
+			} catch (error) {
+				return { error: String((error && error.message) || error) };
+			}
+		})()`, { awaitPromise: true, timeoutMs: 5000 });
+		return answer || { error: 'GetCurrentPreviewScene gave no answer' };
+	} catch (error) {
+		return { error: error.message };
+	}
+}
+
+async function readStudioModeFromOBS () {
+	if (!cdp || cdp.closed)
+		return { error: 'the page is no longer reachable' };
+
+	try {
+		const answer = await evaluate(`(async () => {
+			try {
+				if (!window.wrc || typeof window.wrc.call !== 'function')
+					return { error: 'window.wrc.call is not available' };
+				const res = await window.wrc.call('GetStudioModeEnabled', {});
+				return { enabled: !!(res && res.studioModeEnabled) };
+			} catch (error) {
+				return { error: String((error && error.message) || error) };
+			}
+		})()`, { awaitPromise: true, timeoutMs: 5000 });
+		return answer || { error: 'GetStudioModeEnabled gave no answer' };
+	} catch (error) {
+		return { error: error.message };
+	}
+}
+
+async function setStudioModeFromOBS (enabled) {
+	try {
+		const answer = await evaluate(`(async () => {
+			try {
+				if (!window.wrc || typeof window.wrc.call !== 'function')
+					return { error: 'window.wrc.call is not available' };
+				await window.wrc.call('SetStudioModeEnabled', { studioModeEnabled: ${enabled ? 'true' : 'false'} });
+				return { ok: true };
+			} catch (error) {
+				return { error: String((error && error.message) || error) };
+			}
+		})()`, { awaitPromise: true, timeoutMs: 5000 });
+		return answer || { error: 'SetStudioModeEnabled gave no answer' };
+	} catch (error) {
+		return { error: error.message };
+	}
+}
+
+async function waitForStudioMode (enabled, timeoutMs = 5000) {
+	const deadline = Date.now() + timeoutMs;
+	let last = null;
+
+	while (Date.now() < deadline) {
+		const current = await readStudioModeFromOBS();
+		last = current;
+		if (current.enabled === enabled)
+			return current;
+		await sleep(150);
+	}
+
+	throw new Error(`OBS studio mode did not become ${enabled} (${last && (last.error || `OBS reports ${last.enabled}`)})`);
+}
+
+async function setPreviewSceneFromOBS (sceneName) {
+	try {
+		const answer = await evaluate(`(async () => {
+			try {
+				if (!window.wrc || typeof window.wrc.call !== 'function')
+					return { error: 'window.wrc.call is not available' };
+				await window.wrc.call('SetCurrentPreviewScene', { sceneName: ${JSON.stringify(sceneName)} });
+				return { ok: true };
+			} catch (error) {
+				return { error: String((error && error.message) || error) };
+			}
+		})()`, { awaitPromise: true, timeoutMs: 5000 });
+		return answer || { error: 'SetCurrentPreviewScene gave no answer' };
+	} catch (error) {
+		return { error: error.message };
+	}
+}
+
+async function waitForPreviewScene (sceneName, timeoutMs = 5000) {
+	const deadline = Date.now() + timeoutMs;
+	let last = null;
+
+	while (Date.now() < deadline) {
+		const current = await readPreviewSceneFromOBS();
+		last = current;
+		if (current.name === sceneName)
+			return current;
+		await sleep(150);
+	}
+
+	throw new Error(`OBS preview scene did not become ${JSON.stringify(sceneName)} (${last && (last.error || `OBS reports ${JSON.stringify(last.name)}`)})`);
+}
+
+async function restorePreviewIfNeeded (why) {
+	if (!previewRestore)
+		return;
+
+	const { original, studioModeOriginal, programOriginal } = previewRestore;
+	previewRestore = null;
+	const problems = [];
+
+	if (typeof original === 'string') {
+		console.log(`restoring preview scene to ${JSON.stringify(original)} (${why})`);
+		let last = 'OBS did not confirm';
+		let previewRestored = false;
+		for (let attempt = 0; attempt < 12; attempt++) {
+			const current = await readPreviewSceneFromOBS();
+			if (current.name === original) {
+				previewRestored = true;
+				break;
+			}
+			last = current.error || `OBS reports ${JSON.stringify(current.name)}`;
+			const set = await setPreviewSceneFromOBS(original);
+			if (set && set.error)
+				last = set.error;
+			await sleep(250);
+		}
+		if (previewRestored)
+			console.log(`PASS: OBS confirms ${JSON.stringify(original)} is the preview scene again`);
+		else
+			problems.push(`preview scene is not ${JSON.stringify(original)} (${last})`);
+	}
+
+	if (studioModeOriginal === false) {
+		let last = 'OBS did not confirm';
+		let off = false;
+		for (let attempt = 0; attempt < 12; attempt++) {
+			const set = await setStudioModeFromOBS(false);
+			if (set && set.error)
+				last = set.error;
+			const current = await readStudioModeFromOBS();
+			if (current.enabled === false) {
+				off = true;
+				break;
+			}
+			last = current.error || `OBS reports studio mode ${current.enabled}`;
+			await sleep(250);
+		}
+		if (off)
+			console.log('PASS: OBS confirms studio mode is disabled again');
+		else
+			problems.push(`studio mode is still enabled (${last})`);
+	} else if (studioModeOriginal === true) {
+		const current = await readStudioModeFromOBS();
+		if (current.enabled !== true)
+			problems.push(`studio mode should still be enabled (${current.error || `OBS reports ${current.enabled}`})`);
+	}
+
+	if (typeof programOriginal === 'string') {
+		const program = await readProgramSceneFromOBS();
+		if (program.name !== programOriginal)
+			problems.push(`program scene changed to ${program.error || JSON.stringify(program.name)} (expected ${JSON.stringify(programOriginal)})`);
+		else
+			console.log(`PASS: OBS confirms the program scene was never changed (${JSON.stringify(programOriginal)})`);
+	}
+
+	if (problems.length) {
+		throw new Error(
+			`could not restore OBS state: ${problems.join('; ')}.\n` +
+			'RESTORE BY HAND in OBS: set the preview scene and studio mode back to their original values.'
+		);
+	}
+}
+
+const BOX_HELPERS = `(() => {
+	if (window.__l9) return true;
+	window.__l9 = {
+		center (sel, index = 0) {
+			const list = document.querySelectorAll(sel);
+			const el = list[index];
+			if (!el) return null;
+			if (el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center' });
+			const r = el.getBoundingClientRect();
+			if (!r || r.width <= 0 || r.height <= 0) return null;
+			return { x: r.left + r.width / 2, y: r.top + r.height / 2, width: r.width, height: r.height };
+		},
+		tile (id) {
+			const app = window.ctrlbox && window.ctrlbox.surfaceApp;
+			const page = app && app.page;
+			const t = page && (page.tiles || []).find(x => x.id === id);
+			if (!t) return null;
+			return {
+				id: t.id, x: t.x, y: t.y, w: t.w, h: t.h, label: t.label,
+				safety: t.safety || {}, actions: t.actions || {},
+			};
+		},
+		storedTile (id) {
+			try {
+				const raw = localStorage.getItem('ctrlbox.surfaces');
+				if (!raw) return null;
+				const doc = JSON.parse(raw);
+				for (const profile of doc.profiles || []) {
+					for (const page of profile.pages || []) {
+						for (const t of page.tiles || []) {
+							if (t.id !== id) continue;
+							return {
+								id: t.id, x: t.x, y: t.y, w: t.w, h: t.h, label: t.label,
+								lockable: !!(t.safety && t.safety.lockable),
+								actions: t.actions || {}, pageId: page.id,
+							};
+						}
+					}
+				}
+				return null;
+			} catch (error) {
+				return null;
+			}
+		},
+	};
+	return true;
+})()`;
+
+async function installBoxHelpers () {
+	await evaluate(BOX_HELPERS);
+}
+
+async function cdpClickPoint (point) {
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 });
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 });
+}
+
+async function boxClick (selector, index = 0) {
+	await installBoxHelpers();
+	const point = await evaluate(`window.__l9.center(${JSON.stringify(selector)}, ${Number(index) || 0})`);
+	if (!point)
+		throw new Error(`CtrlBox check could not find a visible element for ${selector}${index ? ` [${index}]` : ''}`);
+	await cdpClickPoint(point);
+	await sleep(60);
+}
+
+async function cdpDrag (start, end, steps = 8) {
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: start.x, y: start.y, button: 'none', buttons: 0 });
+	await sleep(30);
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: start.x, y: start.y, button: 'left', buttons: 1, clickCount: 1 });
+	await sleep(40);
+	for (let i = 1; i <= steps; i++) {
+		const x = start.x + (end.x - start.x) * i / steps;
+		const y = start.y + (end.y - start.y) * i / steps;
+		await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
+		await sleep(25);
+	}
+	await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: end.x, y: end.y, button: 'left', buttons: 0, clickCount: 1 });
+	await sleep(150);
+}
+
+async function cdpKeyPress (key) {
+	const codes = {
+		ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+	};
+	const vk = codes[key] || 0;
+	await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+	await sleep(40);
+	await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
+	await sleep(80);
+}
+
+async function installWrcSpy () {
+	return evaluate(`(() => {
+		const w = window.wrc;
+		if (!w || typeof w.call !== 'function') return false;
+		if (window.__l9_wrcSpy) return true;
+		const hadOwn = Object.prototype.hasOwnProperty.call(w, 'call');
+		const prev = w.call;
+		const bound = prev.bind(w);
+		window.__l9_wrcCalls = [];
+		w.call = function (type, data) {
+			const entry = { type: String(type), data: data === undefined ? null : data, ok: null, error: null };
+			window.__l9_wrcCalls.push(entry);
+			const result = bound(type, data);
+			if (result && typeof result.then === 'function') {
+				result.then(
+					() => { entry.ok = true; },
+					(error) => { entry.ok = false; entry.error = String((error && error.message) || error); }
+				);
+			}
+			return result;
+		};
+		window.__l9_wrcSpy = { hadOwn, prev };
+		return true;
+	})()`);
+}
+
+async function removeWrcSpy () {
+	try {
+		await evaluate(`(() => {
+			const spy = window.__l9_wrcSpy;
+			const w = window.wrc;
+			if (spy && w) {
+				if (spy.hadOwn) w.call = spy.prev;
+				else delete w.call;
+			}
+			delete window.__l9_wrcSpy;
+			return true;
+		})()`);
+	} catch (error) { /* page may be gone */ }
+}
+
+function previewCallExpression (targetScene) {
+	return `(window.__l9_wrcCalls || []).some((c) => c.type === 'SetCurrentPreviewScene' && c.data && c.data.sceneName === ${JSON.stringify(targetScene)} && c.ok === true)`;
+}
+
+async function runCtrlBoxChecks (pageUrl) {
+	// Wider desktop viewport so the builder shows palette + canvas + inspector side by side.
+	await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1000, deviceScaleFactor: 1, mobile: false });
+
+	// 1. ?mode=surface mounts the builder.
+	await cdp.send('Page.navigate', { url: pageUrl + '?mode=surface' });
+	await pass('?mode=surface mounts the CtrlBox surface builder (palette + canvas)', `Boolean(window.ctrlbox) && Boolean(window.ctrlbox.surfaceApp) && document.body.classList.contains('cb-mode-surface') && Boolean(document.querySelector('#cb_surface .cb-palette')) && Boolean(document.querySelector('#cb_surface .cb-surface'))`, 15000);
+	await installBoxHelpers();
+
+	await boxClick('#cb_btn_edit');
+	await pass('Edit mode exposes the tile palette and inspector', `window.ctrlbox.surfaceApp.editing === true && Boolean(document.querySelector('#cb_surface .cb-palette__item[data-item-id="button"]')) && Boolean(document.querySelector('#cb_surface .cb-inspector')) && document.querySelectorAll('#cb_surface .cb-surface .cb-tile').length > 0`, 5000);
+
+	// 2. Add a Button from the palette.
+	const beforeIds = await evaluate(`window.ctrlbox.surfaceApp.page.tiles.map((t) => t.id)`);
+	await boxClick('#cb_surface .cb-palette__item[data-item-id="button"]');
+	await pass('clicking the palette Button adds and selects a tile', `(() => {
+		const app = window.ctrlbox.surfaceApp;
+		const page = app.page;
+		const before = new Set(${JSON.stringify(beforeIds)});
+		const added = page.tiles.find((t) => !before.has(t.id));
+		if (!added) return false;
+		const el = document.querySelector('.cb-tile[data-tile-id="' + added.id + '"]');
+		return !!el && app.selectedId === added.id && el.getBoundingClientRect().width > 0;
+	})()`, 5000);
+	const added = await evaluate(`(() => {
+		const app = window.ctrlbox.surfaceApp;
+		const page = app.page;
+		const before = new Set(${JSON.stringify(beforeIds)});
+		const t = page.tiles.find((x) => !before.has(x.id));
+		return t ? { id: t.id, x: t.x, y: t.y, w: t.w, h: t.h } : null;
+	})()`);
+	if (!added)
+		throw new Error('palette add did not produce a new tile');
+	const tileSel = `.cb-tile[data-tile-id="${added.id}"]`;
+
+	const storedAfterAdd = await evaluate(`window.__l9.storedTile(${JSON.stringify(added.id)})`);
+	if (!storedAfterAdd || storedAfterAdd.x !== added.x || storedAfterAdd.y !== added.y)
+		throw new Error(`added tile ${added.id} was not persisted to localStorage ctrlbox.surfaces at (${added.x},${added.y})`);
+	console.log(`PASS: added tile ${added.id} persisted to localStorage ctrlbox.surfaces`);
+
+	// 3. Move it with a pointer drag, with keyboard nudge as the headless fallback.
+	const dragPlan = await evaluate(`(() => {
+		const app = window.ctrlbox.surfaceApp;
+		const page = app.page;
+		const t = page.tiles.find((x) => x.id === ${JSON.stringify(added.id)});
+		const surf = document.querySelector('#cb_surface .cb-surface');
+		if (!t || !surf) return { error: 'missing tile or surface' };
+		surf.scrollIntoView({ block: 'center', inline: 'center' });
+		const rect = surf.getBoundingClientRect();
+		const cols = Math.max(1, Math.floor(Number(page.grid.cols) || 12));
+		const gap = Math.max(0, Number(page.grid.gap) || 0);
+		const rowH = Math.max(1, Number(page.grid.rowH) || 64);
+		const cellW = (rect.width - gap * (cols - 1)) / cols;
+		if (!(cellW > 0)) return { error: 'surface has zero grid width (' + rect.width + ')' };
+		const point = (cx, cy) => ({
+			x: rect.left + cx * (cellW + gap) + cellW / 2,
+			y: rect.top + cy * (rowH + gap) + rowH / 2,
+		});
+		const overlaps = (nx, ny) => page.tiles.some((o) => o.id !== t.id && o.x < nx + t.w && o.x + o.w > nx && o.y < ny + t.h && o.y + o.h > ny);
+		let best = null;
+		for (let dy = -3; dy <= 3; dy++) {
+			for (let dx = -3; dx <= 3; dx++) {
+				if (!dx && !dy) continue;
+				const nx = t.x + dx;
+				const ny = t.y + dy;
+				if (nx < 0 || ny < 0 || nx + t.w > cols) continue;
+				if (overlaps(nx, ny)) continue;
+				const d = Math.abs(dx) + Math.abs(dy);
+				if (!best || d < best.d) best = { dx, dy, nx, ny, d };
+			}
+		}
+		if (!best) return { error: 'no free destination cell' };
+		return { start: point(t.x, t.y), end: point(best.nx, best.ny), target: { x: best.nx, y: best.ny }, from: { x: t.x, y: t.y } };
+	})()`);
+	if (!dragPlan || dragPlan.error)
+		throw new Error(`could not plan tile move: ${dragPlan && dragPlan.error}`);
+
+	let targetCell = dragPlan.target;
+	let moveMethod = 'pointer drag';
+	let moved = null;
+
+	await cdpDrag(dragPlan.start, dragPlan.end);
+	moved = await evaluate(`window.__l9.tile(${JSON.stringify(added.id)})`);
+	let movedOk = !!moved && moved.x === targetCell.x && moved.y === targetCell.y;
+
+	if (!movedOk) {
+		console.log('NOTE: pointer drag did not move the tile in headless Chrome; trying the keyboard nudge fallback');
+		const nudge = await evaluate(`(() => {
+			const app = window.ctrlbox.surfaceApp;
+			const tile = app.page.tiles.find((x) => x.id === ${JSON.stringify(added.id)});
+			const el = document.querySelector(${JSON.stringify(tileSel)});
+			if (!app.editing || !tile || !el) return { error: 'not in edit mode or tile missing' };
+			el.focus();
+			const cols = Math.max(1, Math.floor(Number(app.page.grid.cols) || 12));
+			const dirs = [['ArrowRight', 1, 0], ['ArrowDown', 0, 1], ['ArrowLeft', -1, 0], ['ArrowUp', 0, -1]];
+			for (const [key, dx, dy] of dirs) {
+				const nx = tile.x + dx;
+				const ny = tile.y + dy;
+				if (nx < 0 || ny < 0 || nx + tile.w > cols) continue;
+				const hit = app.page.tiles.some((o) => o.id !== tile.id && o.x < nx + tile.w && o.x + o.w > nx && o.y < ny + tile.h && o.y + o.h > ny);
+				if (hit) continue;
+				return { key, target: { x: nx, y: ny }, from: { x: tile.x, y: tile.y } };
+			}
+			return { error: 'no adjacent free cell' };
+		})()`);
+		if (!nudge || nudge.error)
+			throw new Error(`pointer drag did not move the tile and keyboard fallback is unavailable: ${nudge && nudge.error}`);
+		await cdpKeyPress(nudge.key);
+		moved = await evaluate(`window.__l9.tile(${JSON.stringify(added.id)})`);
+		targetCell = nudge.target;
+		movedOk = !!moved && moved.x === targetCell.x && moved.y === targetCell.y;
+		if (!movedOk)
+			throw new Error(`keyboard nudge (${nudge.key}) did not move tile ${added.id}: expected (${targetCell.x},${targetCell.y}), got ${moved ? `(${moved.x},${moved.y})` : 'missing'}`);
+		moveMethod = 'keyboard nudge';
+	}
+
+	await pass(`${moveMethod} moves the tile to a free cell and persists it to localStorage ctrlbox.surfaces`, `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		const s = window.__l9.storedTile(${JSON.stringify(added.id)});
+		return !!t && !!s && t.x === ${targetCell.x} && t.y === ${targetCell.y} && s.x === ${targetCell.x} && s.y === ${targetCell.y} && (t.x !== ${added.x} || t.y !== ${added.y});
+	})()`, 4000);
+
+	// 4. Undo reverts the move.
+	await boxClick('#cb_surface .cb-pagebar__undo');
+	await pass('undo control reverts the tile move in the store and localStorage', `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		const s = window.__l9.storedTile(${JSON.stringify(added.id)});
+		return !!t && !!s && t.x === ${added.x} && t.y === ${added.y} && s.x === ${added.x} && s.y === ${added.y};
+	})()`, 4000);
+
+	await boxClick('#cb_surface .cb-pagebar__redo');
+	await pass('redo restores the moved position before the persistence reload', `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		const s = window.__l9.storedTile(${JSON.stringify(added.id)});
+		return !!t && !!s && t.x === ${targetCell.x} && t.y === ${targetCell.y} && s.x === ${targetCell.x} && s.y === ${targetCell.y};
+	})()`, 4000);
+
+	// 5. Reload and confirm persistence from localStorage.
+	await evaluate(`window.__l9_reload_marker = 'old'`);
+	await cdp.send('Page.reload', { ignoreCache: true });
+	await pass('after reload ?mode=surface boots the builder again', `!window.__l9_reload_marker && Boolean(window.ctrlbox && window.ctrlbox.surfaceApp) && document.body.classList.contains('cb-mode-surface') && Boolean(document.querySelector('#cb_surface .cb-surface'))`, 15000);
+	await installBoxHelpers();
+	await pass('reload keeps the added tile and its moved position from localStorage ctrlbox.surfaces', `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		const s = window.__l9.storedTile(${JSON.stringify(added.id)});
+		const el = document.querySelector(${JSON.stringify(tileSel)});
+		return !!t && !!s && !!el && t.x === ${targetCell.x} && t.y === ${targetCell.y} && s.x === ${targetCell.x} && s.y === ${targetCell.y} && el.getBoundingClientRect().width > 0;
+	})()`, 5000);
+
+	// 6. Inspector: bind scene.preview (never program), Test in edit mode, run in run mode.
+	await boxClick('#cb_btn_edit');
+	await pass('edit mode re-enables the builder after reload', `window.ctrlbox.surfaceApp.editing === true && Boolean(document.querySelector('#cb_surface .cb-palette'))`, 3000);
+	await boxClick(tileSel);
+	await pass('clicking the persisted tile selects it and opens the Inspector', `window.ctrlbox.surfaceApp.selectedId === ${JSON.stringify(added.id)} && Boolean(document.querySelector('#cb_surface .cb-inspector .cb-inspector__tab')) && !document.querySelector('#cb_surface .cb-inspector .cb-inspector__empty')`, 3000);
+	await boxClick('#cb_surface .cb-inspector__tab[data-tab="action"]');
+	await pass('Inspector Action tab shows the action form', `Boolean(document.querySelector('#cb_surface .cb-inspector select[aria-label="Action type"]'))`, 3000);
+
+	const actionFormReady = await evaluate(`(() => {
+		const sel = document.querySelector('#cb_surface .cb-inspector select[aria-label="Action type"]');
+		if (!sel) return { error: 'no Action type select' };
+		if (![...sel.options].some((o) => o.value === 'scene.preview')) return { error: 'scene.preview option missing' };
+		sel.value = 'scene.preview';
+		sel.dispatchEvent(new Event('change', { bubbles: true }));
+		return { ok: true };
+	})()`);
+	if (!actionFormReady || actionFormReady.error)
+		throw new Error(`could not choose scene.preview in the Inspector: ${actionFormReady && actionFormReady.error}`);
+	await pass('Inspector shows the scene.preview sceneName parameter', `Boolean(document.querySelector('#cb_surface .cb-inspector [data-param="sceneName"]'))`, 3000);
+
+	// The ?mode=surface navigation is a fresh page load, so allow the 1 s autoconnect to finish.
+	await pass('surface page reconnects to OBS before the preview action checks', `window.wrc.isConnected === true`, 20000);
+
+	const originalProgram = await readProgramSceneFromOBS();
+	if (!originalProgram || originalProgram.name === undefined)
+		throw new Error(`could not read the program scene from OBS (${originalProgram && originalProgram.error}); refusing to run scene.preview`);
+	const originalStudio = await readStudioModeFromOBS();
+	if (!originalStudio || originalStudio.error || typeof originalStudio.enabled !== 'boolean')
+		throw new Error(`could not read studio mode from OBS (${originalStudio && (originalStudio.error || 'no answer')}); refusing to run scene.preview`);
+	if (originalStudio.enabled === false) {
+		previewRestore = { original: null, studioModeOriginal: false, programOriginal: originalProgram.name };
+		const enabled = await setStudioModeFromOBS(true);
+		if (!enabled || enabled.error)
+			throw new Error(`could not enable studio mode for the scene.preview check (${enabled && enabled.error})`);
+		await waitForStudioMode(true, 5000);
+		console.log('NOTE: OBS studio mode was disabled; enabled temporarily for the scene.preview check (program output untouched)');
+	}
+	const originalPreview = await readPreviewSceneFromOBS();
+	if (!originalPreview || originalPreview.name === undefined) {
+		if (!previewRestore)
+			previewRestore = { original: null, studioModeOriginal: originalStudio.enabled, programOriginal: originalProgram.name };
+		throw new Error(`could not read the preview scene from OBS (${originalPreview && originalPreview.error}); refusing to run scene.preview`);
+	}
+	previewRestore = { original: originalPreview.name, studioModeOriginal: originalStudio.enabled, programOriginal: originalProgram.name };
+	const sceneListAnswer = await evaluate(`(async () => {
+		try {
+			const res = await window.wrc.call('GetSceneList', {});
+			const names = (res && Array.isArray(res.scenes) ? res.scenes : []).map((s) => s && s.sceneName).filter((n) => typeof n === 'string');
+			return { scenes: names };
+		} catch (error) {
+			return { error: String((error && error.message) || error) };
+		}
+	})()`, { awaitPromise: true, timeoutMs: 5000 });
+	if (!sceneListAnswer || sceneListAnswer.error)
+		throw new Error(`could not list OBS scenes for the preview action: ${sceneListAnswer && sceneListAnswer.error}`);
+	const targetScene = (sceneListAnswer.scenes || []).find((name) => name !== originalPreview.name) || originalPreview.name;
+	console.log(`preview check: original=${JSON.stringify(originalPreview.name)} target=${JSON.stringify(targetScene)} studioMode=${originalStudio.enabled}`);
+
+	const filled = await evaluate(`(() => {
+		const input = document.querySelector('#cb_surface .cb-inspector [data-param="sceneName"]');
+		if (!input) return false;
+		input.value = ${JSON.stringify(targetScene)};
+		input.dispatchEvent(new Event('input', { bubbles: true }));
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+		return input.value === ${JSON.stringify(targetScene)};
+	})()`);
+	if (!filled)
+		throw new Error('could not fill the Inspector sceneName parameter');
+	await boxClick('#cb_surface .cb-inspector__form .cb-btn--primary');
+	await pass('Inspector Add action stores obs scene.preview on the tile', `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		const list = t && t.actions && t.actions.press;
+		return Array.isArray(list) && list.some((a) => a && a.adapter === 'obs' && a.type === 'scene.preview' && a.params && a.params.sceneName === ${JSON.stringify(targetScene)});
+	})()`, 4000);
+
+	// Make the tile lockable via the Safety tab so the lock check covers a lockable action.
+	await boxClick('#cb_surface .cb-inspector__tab[data-tab="safety"]');
+	await pass('Inspector Safety tab shows the Lockable checkbox', `(() => {
+		const fields = [...document.querySelectorAll('#cb_surface .cb-inspector .cb-field')];
+		return fields.some((f) => {
+			const label = f.querySelector('.cb-field__label');
+			return !!label && label.textContent.trim() === 'Lockable' && !!f.querySelector('input[type="checkbox"]');
+		});
+	})()`, 3000);
+	const lockTicked = await evaluate(`(() => {
+		const fields = [...document.querySelectorAll('#cb_surface .cb-inspector .cb-field')];
+		const field = fields.find((f) => {
+			const label = f.querySelector('.cb-field__label');
+			return !!label && label.textContent.trim() === 'Lockable';
+		});
+		const box = field && field.querySelector('input[type="checkbox"]');
+		if (!box) return { error: 'no Lockable checkbox' };
+		if (!box.checked) box.click();
+		return { checked: box.checked };
+	})()`);
+	if (!lockTicked || lockTicked.error || !lockTicked.checked)
+		throw new Error(`could not tick the Lockable checkbox: ${lockTicked && lockTicked.error}`);
+	await pass('tile is stored with safety.lockable=true', `(() => {
+		const t = window.__l9.tile(${JSON.stringify(added.id)});
+		return !!t && !!t.safety && t.safety.lockable === true;
+	})()`, 3000);
+
+	const spyInstalled = await installWrcSpy();
+	if (!spyInstalled)
+		throw new Error('could not install the window.wrc.call spy for action execution checks');
+
+	// Edit-mode Test button path.
+	await boxClick('#cb_surface .cb-inspector__test');
+	await pass('Inspector Test button runs the bound scene.preview action through OBS', previewCallExpression(targetScene), 8000);
+	if (targetScene !== originalPreview.name) {
+		await waitForPreviewScene(targetScene, 5000);
+		console.log(`PASS: OBS reports preview scene ${JSON.stringify(targetScene)} after the Inspector Test`);
+	}
+
+	// Run mode tile click.
+	await boxClick('#cb_btn_edit');
+	await pass('leaving edit mode returns the surface to run mode', `window.ctrlbox.surfaceApp.editing === false && document.querySelector('#cb_surface .cb-surface').dataset.editing === 'false' && Boolean(document.querySelector(${JSON.stringify(tileSel + ' .cb-tile__hit')}))`, 3000);
+	await evaluate(`window.__l9_wrcCalls = []`);
+	await boxClick(tileSel + ' .cb-tile__hit');
+	await pass('run mode tile click executes the bound scene.preview action', previewCallExpression(targetScene), 8000);
+	if (targetScene !== originalPreview.name) {
+		await waitForPreviewScene(targetScene, 5000);
+		console.log(`PASS: OBS reports preview scene ${JSON.stringify(targetScene)} after the run-mode tile click`);
+	} else {
+		const stayed = await readPreviewSceneFromOBS();
+		if (stayed.name !== originalPreview.name)
+			throw new Error(`preview scene changed unexpectedly (${stayed.error || JSON.stringify(stayed.name)}); expected ${JSON.stringify(originalPreview.name)}`);
+		console.log(`PASS: preview scene stayed ${JSON.stringify(originalPreview.name)} (only one scene available as a safe target)`);
+	}
+
+	// 7. Lock: clicking a lockable tile must not execute its action; unlock restores.
+	await evaluate(`window.__l9_wrcCalls = []`);
+	await boxClick('#cb_btn_lock');
+	await pass('Lock button locks the surface and marks the lockable tile locked', `window.ctrlbox.settings.doc.lock === true && window.ctrlbox.surfaceApp.locked === true && document.getElementById('cb_btn_lock').getAttribute('aria-pressed') === 'true' && document.querySelector(${JSON.stringify(tileSel)}).dataset.state === 'locked'`, 3000);
+	await boxClick(tileSel + ' .cb-tile__hit');
+	await sleep(400);
+	await pass('locked tile click does not execute the bound action', `(window.__l9_wrcCalls || []).filter((c) => c.type === 'SetCurrentPreviewScene').length === 0`, 1500);
+	if (targetScene !== originalPreview.name) {
+		const whileLocked = await readPreviewSceneFromOBS();
+		if (whileLocked.name !== targetScene)
+			throw new Error(`preview scene changed while locked: expected ${JSON.stringify(targetScene)}, OBS reports ${whileLocked.error || JSON.stringify(whileLocked.name)}`);
+		console.log(`PASS: OBS preview stayed ${JSON.stringify(targetScene)} while the tile was locked`);
+	}
+
+	await boxClick('#cb_btn_lock');
+	await pass('unlock button restores unlocked state', `window.ctrlbox.settings.doc.lock === false && window.ctrlbox.surfaceApp.locked === false && document.getElementById('cb_btn_lock').getAttribute('aria-pressed') === 'false'`, 3000);
+	await evaluate(`window.__l9_wrcCalls = []`);
+	await boxClick(tileSel + ' .cb-tile__hit');
+	await pass('after unlock the tile click executes the bound action again', previewCallExpression(targetScene), 8000);
+	if (targetScene !== originalPreview.name) {
+		await waitForPreviewScene(targetScene, 5000);
+		console.log(`PASS: OBS reports preview scene ${JSON.stringify(targetScene)} after the unlocked tile click`);
+	} else {
+		const afterUnlocked = await readPreviewSceneFromOBS();
+		if (afterUnlocked.name !== originalPreview.name)
+			throw new Error(`preview scene changed unexpectedly after unlock (${afterUnlocked.error || JSON.stringify(afterUnlocked.name)})`);
+		console.log(`PASS: preview scene stayed ${JSON.stringify(originalPreview.name)} after the unlocked tile click`);
+	}
+	await removeWrcSpy();
+	await restorePreviewIfNeeded('after preview action and lock checks');
+
+	// 8. Tally view: renders and shows neutral / No signal while disconnected.
+	const tallyName = 'L9 Tally Check';
+	await cdp.send('Page.navigate', { url: pageUrl + '?tally=' + encodeURIComponent(tallyName) + '&password=' });
+	await pass('?tally=NAME renders the target tally in neutral No signal state while disconnected', `(() => {
+		const section = document.getElementById('cb_tally');
+		const root = section && section.querySelector('.cb-tally');
+		if (!section || section.hidden || !root) return false;
+		if (!window.ctrlbox || !window.ctrlbox.tally) return false;
+		if (document.body.classList.contains('cb-mode-surface')) return false;
+		if (!document.body.classList.contains('cb-mode-tally')) return false;
+		const text = root.textContent || '';
+		const nameEl = root.querySelector('.cb-tally__name');
+		if (!nameEl || !text.includes(${JSON.stringify(tallyName)})) return false;
+		return root.dataset.state === 'nosignal' && root.dataset.connected === 'false' &&
+			root.classList.contains('cb-tally--nosignal') &&
+			!root.classList.contains('cb-tally--program') && !root.classList.contains('cb-tally--preview') &&
+			/NO SIGNAL|No signal/i.test(text) && /Reconnecting/i.test(text);
+	})()`, 15000);
+
+	// 9. Proxy endpoint unavailable state: not implemented as UI in this build (recorded as L9 gap).
+	console.log('SKIP: via:"proxy" endpoint proxy-unavailable (greyed/disabled) UI — no settings/endpoint UI or unavailable-state indicator exists in this build (httpAdapter only builds /api/proxy requests). Recorded as L9 gap; assertion intentionally skipped.');
+}
+
+
 try {
 	console.log(`node ${process.version}, chrome ${chromePath}`);
 
@@ -1338,6 +2016,8 @@ try {
 	if (!SMOKE_SCENE) {
 		await runCurationChecks();
 		await runClickGuardChecks();
+		await runCtrlBoxChecks(pageUrl);
+		await assertNoPageErrors();
 	}
 
 	if (SMOKE_SCENE)
