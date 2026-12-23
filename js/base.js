@@ -24,6 +24,7 @@ import SurfaceStore from './surface/SurfaceStore.js';
 import SurfaceApp from './surface/SurfaceApp.js';
 import SwitcherPane from './views/SwitcherPane.js';
 import LayersPane from './views/LayersPane.js';
+import MediaPane from './views/MediaPane.js';
 import TallyView from './views/TallyView.js';
 import { setupShowPanel, normalizeShowTimerConfig, normalizeAutopilotOptions } from './views/ShowPanel.js';
 import MidiInput from './input/Midi.js';
@@ -538,9 +539,8 @@ window.addEventListener('pageshow', function () {
 	});
 
 	const demand       = new EventDemand(wrc);
-	const switcher     = new Switcher(wrc);
+	const switcher     = new Switcher(wrc, { blackScene: settings.doc.ftbScene || 'Black' });
 	const dsk          = new Dsk(wrc);
-	const monitors     = new MonitorPoller(wrc);
 	const autoConfig   = normalizeAutopilotOptions(settings.doc.autopilot || {});
 	const autopilot    = new Autopilot(wrc, { dwellMs: autoConfig.dwellMs, waitMediaEnd: autoConfig.waitMediaEnd });
 	const timerConfig  = normalizeShowTimerConfig(settings.doc.showTimer || {});
@@ -552,6 +552,16 @@ window.addEventListener('pageshow', function () {
 	window.wr = wr;
 
 	const getScenes = () => (wr.raw_scenes || []);
+	// Autopilot cycles the visible scenes; when ViewState hides nothing (or no
+	// scene is visible) fall back to the full list.
+	const getVisibleScenes = () => {
+		try {
+			const list = wr.visibleScenes();
+			return list && list.length ? list : getScenes();
+		} catch {
+			return getScenes();
+		}
+	};
 
 	const currentMidiBindings = () => {
 		const tiles = surfaceApp && typeof surfaceApp.activeTiles === 'function' ? surfaceApp.activeTiles() : [];
@@ -588,18 +598,22 @@ window.addEventListener('pageshow', function () {
 		dsk      : dsk,
 		state    : state,
 		getScenes: getScenes,
+		getDskScene: (name) => {
+			const map = settings.doc && settings.doc.dskScenes;
+			const scene = map && typeof map === 'object' ? map[name] : '';
+			return typeof scene === 'string' ? scene : '';
+		},
 		toast    : toast,
 		bus      : bus,
 		connected: false
 	});
 	const layersPane = new LayersPane({ wrc, state, connected: false });
-	const tally = initialMode === 'tally'
-		? new TallyView({
-			state    : state,
-			name     : (tallyParam !== null && tallyParam !== '') ? tallyParam : null,
-			connected: false
-		})
-		: null;
+	const mediaPane = new MediaPane({ wrc, state, toast });
+	const tally = new TallyView({
+		state    : state,
+		name     : tallyParam !== null ? (tallyParam || null) : (settings.doc.tallyName || null),
+		connected: false
+	});
 
 	let is_connected   = false;
 	let demand_held    = false;
@@ -654,7 +668,6 @@ window.addEventListener('pageshow', function () {
 		demand,
 		switcher,
 		dsk,
-		monitors,
 		autopilot,
 		showTimer,
 		stats,
@@ -662,7 +675,9 @@ window.addEventListener('pageshow', function () {
 		surfaceApp,
 		switcherPane,
 		layersPane,
+		mediaPane,
 		tally,
+		tallyParam,
 		connected: false,
 		mode     : 'remote',
 		syncMeterDemand,
@@ -689,6 +704,8 @@ window.addEventListener('pageshow', function () {
 
 		wr.on_connected();
 		bus.emit('connected');       // SwitcherPane switches on and probes Dsk here
+		layersPane.setConnected(true);
+		mediaPane.setConnected(true);
 		stats.start();
 		syncMeterDemand();
 		if (showPanel) showPanel.syncConnection();
@@ -704,10 +721,10 @@ window.addEventListener('pageshow', function () {
 
 			switcherPane.refresh();
 			layersPane.refresh();
+			mediaPane.refresh();
 			if (showPanel) showPanel.refresh();
 
-			if (tally)
-				tally.setConnected(true);
+			tally.setConnected(true);
 		}).catch(function (e) {
 			console.error('CtrlBox: state hydrate failed', e);
 		});
@@ -724,10 +741,10 @@ window.addEventListener('pageshow', function () {
 		bus.emit('disconnected');
 		stats.stop();
 		layersPane.setConnected(false);
+		mediaPane.setConnected(false);
 		if (showPanel) showPanel.syncConnection();
 
-		if (tally)
-			tally.setConnected(false);
+		tally.setConnected(false);
 	});
 
 	// L10: MIDI learn triggers tile presses (Run mode only; SurfaceApp refuses in edit mode)
@@ -810,11 +827,45 @@ window.addEventListener('pageshow', function () {
 		autopilot: autopilot,
 		wr       : wr,
 		toast    : toast,
-		getScenes: getScenes,
+		dsk      : dsk,
+		getScenes: getVisibleScenes,
+		getDskKeyers: () => {
+			try {
+				return dsk.available === false ? [] : dsk.list();
+			} catch {
+				return [];
+			}
+		},
 		isConnected: () => !!(ctrlbox && ctrlbox.connected),
 		onMonitorChange: () => { try { surfaceApp.syncMonitors(); } catch { /* ignore */ } },
 		syncTimer: () => wr.sync_show_timer(),
 		onOpen   : () => { if (endpointsPanel) endpointsPanel.close(); },
+		onTallyName: (name) => {
+			if (tallyParam === null)
+				tally.setName(name || null);
+		},
+		onFtbScene: (name) => {
+			switcher.blackScene = name || 'Black';
+		},
+		onSettingsApplied: (doc) => {
+			const next = doc || settings.doc || {};
+			switcher.blackScene = next.ftbScene || 'Black';
+			if (tallyParam === null)
+				tally.setName(next.tallyName || null);
+			try {
+				const auto = normalizeAutopilotOptions(next.autopilot || {});
+				autopilot.dwellMs = auto.dwellMs;
+				autopilot.waitMediaEnd = auto.waitMediaEnd;
+			} catch { /* ignore */ }
+			try {
+				const timer = normalizeShowTimerConfig(next.showTimer || {});
+				showTimer.countDown = timer.mode !== 'up';
+				showTimer.reset(timer.seconds);
+			} catch { /* ignore */ }
+			try { surfaceApp.syncMonitors(); } catch { /* ignore */ }
+			try { wr.sync_show_timer(); } catch { /* ignore */ }
+			try { wr.sync_surface_buttons(); } catch { /* ignore */ }
+		},
 	});
 
 	window.setTimeout(wrc.autoConnect.bind(wrc), 1000);

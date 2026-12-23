@@ -4,8 +4,11 @@
  * Endpoints: [{ id, name, baseUrl, via: 'direct' | 'proxy', healthPath?, pollMs? }]
  * monitor:   { fps: 8, width: 320 } (fps 0 = monitors off)
  * ftbScene:  string | null
+ * tallyName: string (scene name for Tally mode; '' = both bus scenes)
+ * screenshotDir: string ('' = OBS default)
+ * dskScenes: { [dsk keyer name]: scene name }
  * lock:      boolean
- * activeMode:'remote'
+ * activeMode:'remote' | 'surface' | 'tally'
  * showTimer: { enabled: false, seconds: 30, mode: 'down' | 'up' }
  * autopilot: { dwellMs: 5000, waitMediaEnd: false }
  */
@@ -18,11 +21,14 @@ function defaults () {
 	return {
 		endpoints : [],
 		monitor   : { fps: 8, width: 320 },
-		ftbScene  : null,
-		lock      : false,
-		activeMode: 'remote',
-		showTimer : { enabled: false, seconds: 30, mode: 'down' },
-		autopilot : { dwellMs: 5000, waitMediaEnd: false },
+		ftbScene     : null,
+		tallyName    : '',
+		screenshotDir: '',
+		dskScenes    : {},
+		lock         : false,
+		activeMode   : 'remote',
+		showTimer    : { enabled: false, seconds: 30, mode: 'down' },
+		autopilot    : { dwellMs: 5000, waitMediaEnd: false },
 	};
 }
 
@@ -63,7 +69,21 @@ function normalizeEndpoint (raw, index, seen) {
 	return ep;
 }
 
-function migrate (oldDoc, oldV) {
+/** Clean a DSK keyer -> default scene map (drops empty/non-string entries). */
+export function normalizeDskScenes (raw) {
+	const out = {};
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+		return out;
+	for (const [key, value] of Object.entries(raw)) {
+		const name = typeof key === 'string' ? key.trim() : '';
+		const scene = typeof value === 'string' ? value.trim() : '';
+		if (name && scene)
+			out[name] = scene;
+	}
+	return out;
+}
+
+function migrate (oldDoc) {
 	const d = defaults();
 
 	if (!oldDoc || typeof oldDoc !== 'object' || Array.isArray(oldDoc))
@@ -83,8 +103,17 @@ function migrate (oldDoc, oldV) {
 		};
 	}
 
-	if (typeof oldDoc.ftbScene === 'string' && oldDoc.ftbScene !== '')
-		d.ftbScene = oldDoc.ftbScene;
+	if (typeof oldDoc.ftbScene === 'string' && oldDoc.ftbScene.trim() !== '')
+		d.ftbScene = oldDoc.ftbScene.trim();
+
+	if (typeof oldDoc.tallyName === 'string')
+		d.tallyName = oldDoc.tallyName.trim();
+
+	if (typeof oldDoc.screenshotDir === 'string')
+		d.screenshotDir = oldDoc.screenshotDir.trim();
+
+	if (oldDoc.dskScenes !== undefined)
+		d.dskScenes = normalizeDskScenes(oldDoc.dskScenes);
 
 	if (typeof oldDoc.lock === 'boolean')
 		d.lock = oldDoc.lock;
@@ -117,6 +146,14 @@ export class Settings extends VersionedStore {
 	constructor (opts = {}) {
 		super(SETTINGS_KEY, SETTINGS_VERSION, defaults, migrate, opts);
 	}
+}
+
+/**
+ * Normalise any imported/old settings document into a complete settings doc.
+ * Pure and Node-safe: used by migrate() and by the Show dialog import.
+ */
+export function normalizeSettingsDoc (raw) {
+	return migrate(raw);
 }
 
 export default Settings;
