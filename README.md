@@ -109,3 +109,36 @@ The example above writes `Both` to `Name A` and `Name B`, or `First` to `Name A`
 - [Unlicense](https://unlicense.org/): This is free and unencumbered software released into the public domain.
 - [obs-websocket-js](https://github.com/obs-websocket-community-projects/obs-websocket-js) 5.0.8 is vendored at `vendor/obs-ws.global.js` and loaded as a plain script, so the app needs no build step and nothing to install to run. `vendor/README.md` records where the bundle came from and its SHA-256; the MIT license is in `vendor/obs-websocket-js.LICENSE`.
 - Icons: [Feather](https://feathericons.com/)
+
+## CtrlBox features and getting started
+
+CtrlBox adds three views on top of the inherited OBS web remote. The full user guide is in [documents/ctrlbox-features.md](documents/ctrlbox-features.md); the analysis of the Joes-Switcher-Control reference app and its porting map are in [documents/joes-switcher-analysis.md](documents/joes-switcher-analysis.md).
+
+### Run it
+
+- Static host: serve this repository root over HTTP (any static server; opening `index.html` via `file://` does not work).
+- Recommended local server (also serves the allowlisted HTTP proxy for the HTTP action adapter):
+
+```sh
+node server/ctrlbox-server.mjs
+# opens with http://127.0.0.1:8123 (use --port N to change; --lan requires --token)
+```
+
+Node 24 is needed for the server (built-ins only, zero dependencies); the UI itself has no build step. Copy `server/ctrlbox.server.example.json` to `server/ctrlbox.server.json` for local HTTP endpoints and server-side tokens; see `server/README.md`.
+
+### Modes
+
+- **Remote** (default): scene and audio lists, source property panels, Switcher pane (PREVIEW/PROGRAM buses, CUT/AUTO, transition + `s:ff` rate, T-Bar, FTB, Studio Mode, DSK via the downstream-keyer plugin), Layers panel, hide-by-prefix, status bar with stats and show timer. Hotkeys: `T` transition, `S` Studio Mode, `F` fullscreen, `1`–`0` first ten scenes (Shift forces program instead of preview in Studio Mode).
+- **Surface**: grid-based control surface with Edit/Run. Drag or click/Enter/Space palette items onto a 12-column grid; pointer drag/resize with snapping; keyboard move/resize/delete/duplicate/undo/redo; pages and profiles; Import/Export JSON and dashboard import; Inspector tabs for Label, Style, Action(s), Feedback, Safety; per-tile confirmation (two-click 3 s arm, hold 600 ms), global Lock, feedback bindings. Twelve tile types: `button`, `toggle`, `fader`, `knob`, `meter`, `scene`, `monitor`, `label`, `status`, `tbar`, `timer`, `media`. OBS actions cover scenes/switching, stream/record/vcam/replay/projector/screenshot/hotkey, audio/filter/text/media/scene items, DSK, autopilot/timer hotkeys, and raw obs-websocket requests. Also supports HTTP actions/polling endpoints with presets `shockbox`, `ledwall`, `shutterbox`, `jockeybox` (Endpoints dialog); MIDI Learn (WebMIDI); Stream Deck over WebHID (Chromium, localhost/HTTPS; `vendor/streamdeck-webhid.mjs`).
+- **Tally**: full-screen `?tally=NAME` (or `?mode=tally` for both buses); program red, preview green, neutral no-signal when disconnected.
+- **URL params**: `?mode=remote|surface|tally`, `?tally=NAME`; `?host=&port=&password=` overrides are read once and scrubbed.
+- **Show dialog** (`Show` button): monitor fps (0–10, 0 disables) and width, show timer in count-up/down modes, and client-side Autopilot dwell/`waitMediaEnd` with Start/Stop.
+
+### Tests
+
+```sh
+npm run check   # node --check js/**/*.js + viewstate test + unit test runner
+npm run smoke   # headless Chrome DOM smoke; needs OBS_PASSWORD, read-only unless SMOKE_SCENE is set
+```
+
+`npm run check` verifies syntax and the unit suites (actions, adapters, surface model/interactions, switcher/DSK/monitors/autopilot/showtimer/stats, MIDI, Stream Deck, server, presets, views). `npm run smoke` starts a local server, drives headless Chrome, and restores any scene it changes; see `test/smoke-browser.mjs`.
