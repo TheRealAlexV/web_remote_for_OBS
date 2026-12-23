@@ -25,6 +25,7 @@ import SurfaceApp from './surface/SurfaceApp.js';
 import SwitcherPane from './views/SwitcherPane.js';
 import LayersPane from './views/LayersPane.js';
 import TallyView from './views/TallyView.js';
+import { setupShowPanel, normalizeShowTimerConfig, normalizeAutopilotOptions } from './views/ShowPanel.js';
 import MidiInput from './input/Midi.js';
 import StreamDeck from './input/StreamDeck.js';
 import { PRESETS } from './actions/presets/index.js';
@@ -101,7 +102,7 @@ function pickMode (modeParam, tallyParam, settings) {
  * /api/health so via:proxy endpoints are shown unavailable while the CtrlBox
  * server is not running. Returns a small handle; null when markup is absent.
  */
-function setupEndpointsPanel (settings, showToast) {
+function setupEndpointsPanel (settings, showToast, onOpen) {
 	const doc = document;
 	const btn = doc.getElementById('cb_endpoints_btn');
 	const panel = doc.getElementById('cb_endpoints_panel');
@@ -453,7 +454,13 @@ function setupEndpointsPanel (settings, showToast) {
 		}
 	};
 
-	btn.addEventListener('click', () => setOpen(!open), false);
+	btn.addEventListener('click', () => {
+		const next = !open;
+		if (next && typeof onOpen === 'function') {
+			try { onOpen(); } catch { /* ignore */ }
+		}
+		setOpen(next);
+	}, false);
 
 	doc.addEventListener('keydown', (ev) => {
 		if (ev.key === 'Escape' && open) {
@@ -534,9 +541,10 @@ window.addEventListener('pageshow', function () {
 	const switcher     = new Switcher(wrc);
 	const dsk          = new Dsk(wrc);
 	const monitors     = new MonitorPoller(wrc);
-	const autopilot    = new Autopilot(wrc);
-	const timerConfig  = settings.doc.showTimer || {};
-	const showTimer    = new ShowTimer({ seconds: Number(timerConfig.seconds) || 0 });
+	const autoConfig   = normalizeAutopilotOptions(settings.doc.autopilot || {});
+	const autopilot    = new Autopilot(wrc, { dwellMs: autoConfig.dwellMs, waitMediaEnd: autoConfig.waitMediaEnd });
+	const timerConfig  = normalizeShowTimerConfig(settings.doc.showTimer || {});
+	const showTimer    = new ShowTimer({ seconds: timerConfig.seconds, countDown: timerConfig.mode !== 'up' });
 	const stats        = new StatsPoller(wrc);
 	const surfaceStore = new SurfaceStore();
 
@@ -570,7 +578,9 @@ window.addEventListener('pageshow', function () {
 		origin    : location.origin,
 		getScenes : getScenes,
 		wantMeters: () => { syncMeterDemand(); },
-		midi      : midi
+		midi      : midi,
+		monitorFactory: (opts) => new MonitorPoller(wrc, opts),
+		getMode   : () => (ctrlbox ? ctrlbox.mode : (wr ? wr.mode : 'remote'))
 	});
 
 	const switcherPane = new SwitcherPane({
@@ -595,6 +605,8 @@ window.addEventListener('pageshow', function () {
 	let demand_held    = false;
 	let demand_release = null;
 	let ctrlbox        = null;
+	let showPanel      = null;
+	let endpointsPanel = null;
 
 	// One ref-counted InputVolumeMeters demand for the whole app: held while the
 	// Remote audio mixer is visible, or while a meter-bearing Surface page is active
@@ -679,6 +691,7 @@ window.addEventListener('pageshow', function () {
 		bus.emit('connected');       // SwitcherPane switches on and probes Dsk here
 		stats.start();
 		syncMeterDemand();
+		if (showPanel) showPanel.syncConnection();
 
 		// SwitcherPane also refreshes on hydrate; if no pane is mounted, make sure
 		// the Dsk probe still runs on connect.
@@ -691,6 +704,7 @@ window.addEventListener('pageshow', function () {
 
 			switcherPane.refresh();
 			layersPane.refresh();
+			if (showPanel) showPanel.refresh();
 
 			if (tally)
 				tally.setConnected(true);
@@ -710,6 +724,7 @@ window.addEventListener('pageshow', function () {
 		bus.emit('disconnected');
 		stats.stop();
 		layersPane.setConnected(false);
+		if (showPanel) showPanel.syncConnection();
 
 		if (tally)
 			tally.setConnected(false);
@@ -783,10 +798,24 @@ window.addEventListener('pageshow', function () {
 			.catch((err) => { console.warn('CtrlBox: Stream Deck reconnect failed', err); renderStreamDeck(); });
 	}
 
-	setupEndpointsPanel(settings, toast);
-
 	wr.init_ctrlbox(ctrlbox);
 	wr.set_mode(initialMode, false);
+
+	endpointsPanel = setupEndpointsPanel(settings, toast, () => {
+		if (showPanel) showPanel.close();
+	});
+	showPanel = setupShowPanel({
+		settings : settings,
+		showTimer: showTimer,
+		autopilot: autopilot,
+		wr       : wr,
+		toast    : toast,
+		getScenes: getScenes,
+		isConnected: () => !!(ctrlbox && ctrlbox.connected),
+		onMonitorChange: () => { try { surfaceApp.syncMonitors(); } catch { /* ignore */ } },
+		syncTimer: () => wr.sync_show_timer(),
+		onOpen   : () => { if (endpointsPanel) endpointsPanel.close(); },
+	});
 
 	window.setTimeout(wrc.autoConnect.bind(wrc), 1000);
 }, false);

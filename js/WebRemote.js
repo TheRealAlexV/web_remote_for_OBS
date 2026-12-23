@@ -2311,18 +2311,18 @@ export default class WebRemote {
 		// Show timer display (Settings.showTimer.enabled gates visibility).
 		this.timer_el = doc.getElementById('cb_timer');
 		this.timer_text = doc.getElementById('cb_timer_text');
+		this.on_timer_tick = null;
 		const timer_cfg = (ctrlbox.settings && ctrlbox.settings.doc && ctrlbox.settings.doc.showTimer) || {};
 		if (ctrlbox.showTimer) {
 			ctrlbox.showTimer.onTick = (text) => {
 				if (this.timer_text) this.timer_text.textContent = text;
+				if (typeof this.on_timer_tick === 'function') {
+					try { this.on_timer_tick(text); } catch (e) { /* listener failure must not break timer */ }
+				}
 			};
-			if (timer_cfg.enabled === true) {
-				if (this.timer_el) this.timer_el.hidden = false;
-				if (this.timer_text) this.timer_text.textContent = ctrlbox.showTimer.formatted();
+			this.sync_show_timer();
+			if (timer_cfg.enabled === true)
 				ctrlbox.showTimer.start();
-			} else if (this.timer_el) {
-				this.timer_el.hidden = true;
-			}
 		}
 
 		// Switcher / Layers panes in the Remote layout.
@@ -2388,6 +2388,8 @@ export default class WebRemote {
 				c.surfaceApp.setEditing(false);
 			if (next === 'surface' && c.surfaceApp)
 				c.surfaceApp.refresh();
+			if (c.surfaceApp && typeof c.surfaceApp.syncMonitors === 'function')
+				c.surfaceApp.syncMonitors();
 			if (persist && next !== 'tally' && c.settings)
 				c.settings.update((d) => { d.activeMode = next; });
 			if (typeof c.syncMeterDemand === 'function')
@@ -2396,6 +2398,16 @@ export default class WebRemote {
 
 		this.sync_surface_buttons();
 		return next;
+	}
+
+	sync_show_timer () {
+		const c = this.ctrlbox;
+		if (!c) return;
+		const cfg = (c.settings && c.settings.doc && c.settings.doc.showTimer) || {};
+		const on = cfg.enabled === true;
+		if (this.timer_el) this.timer_el.hidden = !on;
+		if (this.timer_text && c.showTimer)
+			this.timer_text.textContent = c.showTimer.formatted();
 	}
 
 	sync_surface_buttons () {

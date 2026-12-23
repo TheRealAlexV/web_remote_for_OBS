@@ -51,6 +51,8 @@ import Inspector from './Inspector.js';
 import PageBar from './PageBar.js';
 import { deriveTile, bindingIsNumeric, whenMatches } from './tiles/base.js';
 import { sortTilesRowMajor, tileIndexForKey } from '../input/StreamDeck.js';
+import MonitorPoller from '../obs/Monitors.js';
+import { MonitorPool, resolveMonitorSource } from './tiles/MonitorTile.js';
 
 // Action-side aliases only: old action names that map to a different catalog
 // action. Do not alias names that are themselves real OBS actions
@@ -279,6 +281,34 @@ export class SurfaceApp {
 		this.meterDemand = false;
 		this._destroyed = false;
 
+		// Live monitor tile lifecycle: one poller per visible monitor tile, only
+		// while mounted, in Surface mode and in RUN phase (not editing).
+		this.monitors = new MonitorPool({
+			createPoller: (opts) => {
+				if (typeof this.deps.monitorFactory === 'function')
+					return this.deps.monitorFactory(opts);
+				if (!this.deps.wrc)
+					throw new Error('Monitor factory unavailable');
+				return new MonitorPoller(this.deps.wrc, opts);
+			},
+			getFps: () => {
+				const m = this.deps.settings && this.deps.settings.monitor;
+				return m ? m.fps : 8;
+			},
+			getWidth: () => {
+				const m = this.deps.settings && this.deps.settings.monitor;
+				return m ? m.width : 320;
+			},
+			getSource: (tile) => resolveMonitorSource(tile, this.deps.state || {}),
+		});
+		this._monitorUnsub = null;
+		if (this.deps.state && typeof this.deps.state.on === 'function') {
+			try {
+				const off = this.deps.state.on('change', () => this.syncMonitors());
+				if (typeof off === 'function') this._monitorUnsub = off;
+			} catch { /* monitor source updates stay best-effort */ }
+		}
+
 		this.history = this.deps.history || new History(
 			() => this.store.doc,
 			(state) => this._installHistoryState(state),
@@ -369,6 +399,7 @@ export class SurfaceApp {
 			commitValue   : (tile, value) => this._commitValue(tile, value),
 			tbarCommit    : (tile, position, release) => this._tbarCommit(tile, position, release),
 			runPhase      : (tile, phase) => this._runPhase(tile, phase),
+			monitors      : this.monitors,
 		};
 	}
 
@@ -568,6 +599,27 @@ export class SurfaceApp {
 		return this;
 	}
 
+	_monitorMode () {
+		if (typeof this.deps.getMode === 'function') {
+			try { return this.deps.getMode(); } catch { return 'surface'; }
+		}
+		return 'surface';
+	}
+
+	/**
+	 * Re-evaluate monitor pollers: live only while mounted in Surface mode and
+	 * not editing. Also re-resolves program/preview bindings and settings changes.
+	 */
+	syncMonitors () {
+		if (this._destroyed) {
+			this.monitors.destroy();
+			return false;
+		}
+		const active = !!this.rootEl && !this._editing && this._monitorMode() === 'surface';
+		this.monitors.setActive(active);
+		return active;
+	}
+
 	setPage (pageId) {
 		if (this.store.setActivePage(pageId))
 			this._onPageChange(pageId);
@@ -687,6 +739,9 @@ export class SurfaceApp {
 		this._syncFeedback(page);
 		this._syncMeterDemand(page);
 
+		// Stop pollers while the old page's tiles are torn down; tiles created
+		// below attach idle and syncMonitors() starts them once after render.
+		this.monitors.setActive(false);
 		this.view.setEditing(this._editing);
 		this.view.setSelected(this._selectedId);
 		this.view.render(page || { name: '', grid: {}, tiles: [] });
@@ -696,6 +751,7 @@ export class SurfaceApp {
 		this._syncEditingChrome();
 		this.pageBar.setEditing(this._editing);
 		if (this._editing) this.pageBar.render();
+		this.syncMonitors();
 	}
 
 	_entriesFor (tile) {
@@ -1404,6 +1460,12 @@ export class SurfaceApp {
 				else if (wm && typeof wm.set === 'function') wm.set(false);
 			} catch { /* caller-owned */ }
 		}
+
+		if (this._monitorUnsub) {
+			try { this._monitorUnsub(); } catch { /* noop */ }
+			this._monitorUnsub = null;
+		}
+		try { this.monitors.destroy(); } catch { /* noop */ }
 
 		try { this.interactions.destroy(); } catch { /* noop */ }
 		try { this.view.destroy(); } catch { /* noop */ }
