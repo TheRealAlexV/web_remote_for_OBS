@@ -150,6 +150,26 @@ import { meterDbText, meterLevels } from '../../js/surface/tiles/MeterTile.js';
 	const lockedPreview = deriveTile(scene, [{ binding: { type: 'scene.isPreview' }, value: true }], { locked: true });
 	assert.equal(lockedPreview.state, 'locked');
 	assert.equal(lockedPreview.active, true);
+
+	// non-scene tile bound to scene.isPreview is lit the same way
+	const button = newTile('button', { id: 'b1' });
+	const litButton = deriveTile(button, [{ binding: { type: 'scene.isPreview' }, value: true }], {});
+	assert.equal(litButton.tallyState, 'preview');
+	assert.equal(litButton.on, true);
+	assert.equal(litButton.active, true);
+	assert.equal(litButton.state, 'on');
+
+	const unlitButton = deriveTile(button, [{ binding: { type: 'scene.isPreview' }, value: false }], {});
+	assert.equal(unlitButton.on, false);
+	assert.equal(unlitButton.state, 'idle');
+
+	// when/equals condition honoured on boolean-ish feedback
+	const eqHit = deriveTile(button, [{ binding: { type: 'scene.isPreview', when: 'equals', equals: 'live' }, value: 'live' }], {});
+	assert.equal(eqHit.state, 'on');
+	assert.equal(eqHit.active, true);
+	const eqMiss = deriveTile(button, [{ binding: { type: 'scene.isPreview', when: 'equals', equals: 'live' }, value: 'offline' }], {});
+	assert.equal(eqMiss.state, 'idle');
+	assert.equal(eqMiss.active, false);
 }
 
 {
@@ -186,11 +206,29 @@ import { meterDbText, meterLevels } from '../../js/surface/tiles/MeterTile.js';
 	const v = deriveTile(fader, [{ binding: { type: 'input.volume', apply: 'value' }, value: -12 }], {});
 	assert.equal(v.value, -12);
 	assert.equal(v.on, false);
+	assert.equal(v.active, false);
+	assert.equal(v.state, 'idle');
+
+	const loudFader = deriveTile(fader, [{ binding: { type: 'input.volume' }, value: 0.8 }], {});
+	assert.equal(loudFader.value, 0.8);
+	assert.equal(loudFader.on, false);
+	assert.equal(loudFader.state, 'idle');
 
 	const meter = newTile('meter', { id: 'm1' });
 	const m = deriveTile(meter, [{ binding: { type: 'input.level' }, value: [[0.5, 0.8, 0]] }], {});
 	assert.equal(m.value, 0.5);
 	assert.deepEqual(m.level, [[0.5, 0.8, 0]]);
+	assert.equal(m.on, false);
+	assert.equal(m.active, false);
+	assert.equal(m.state, 'idle');
+
+	// non-boolean HTTP poll text never lights a tile
+	const pollButton = newTile('button', { id: 'pb1' });
+	const polled = deriveTile(pollButton, [{ binding: { type: 'poll', apply: 'text' }, value: 'Online' }], {});
+	assert.equal(polled.text, 'Online');
+	assert.equal(polled.on, false);
+	assert.equal(polled.active, false);
+	assert.equal(polled.state, 'idle');
 }
 
 {
@@ -198,6 +236,8 @@ import { meterDbText, meterLevels } from '../../js/surface/tiles/MeterTile.js';
 	const status = newTile('status', { id: 'st' });
 	const s = deriveTile(status, [{ binding: { type: 'poll', apply: 'text' }, value: 'Online' }], {});
 	assert.equal(s.text, 'Online');
+	assert.equal(s.on, false);
+	assert.equal(s.active, false);
 }
 
 // when / equals / falsy mapping

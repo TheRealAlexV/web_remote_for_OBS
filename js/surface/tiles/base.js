@@ -14,6 +14,23 @@ export const STATE_PRIORITY = ['locked', 'disabled', 'error', 'success', 'holdin
 
 const NUMERIC_FEEDBACK = /(^|\.)(volume|level)$/i;
 
+// Feedback types that represent a boolean on/off condition. Only these (or a
+// literal boolean feedback value) may light a non-scene tile; value-style
+// feedback (volume/level/stats/HTTP text) keeps feeding value/text only.
+const BOOLEAN_FEEDBACK_TYPES = new Set([
+	'scene.isProgram',
+	'scene.isPreview',
+	'stream.active',
+	'record.active',
+	'record.paused',
+	'vcam.active',
+	'input.muted',
+	'filter.enabled',
+	'sceneItem.enabled',
+	'studio.enabled',
+	'dsk.active',
+]);
+
 /** Coerce any feedback value to a boolean. Numbers: non-zero is on. */
 export function feedbackTruthy (value) {
 	if (value === null || value === undefined)
@@ -95,7 +112,7 @@ export function deriveTile (tile, entries = [], opts = {}) {
 			continue;
 		}
 
-		if (whenMatches(val, binding))
+		if (whenMatches(val, binding) && (BOOLEAN_FEEDBACK_TYPES.has(type) || typeof val === 'boolean'))
 			on = true;
 	}
 
@@ -110,10 +127,11 @@ export function deriveTile (tile, entries = [], opts = {}) {
 
 	const interactive = INTERACTIVE_TYPES.has(tile && tile.type);
 	const actionState = opts.action && opts.action !== 'idle' ? opts.action : null;
-	// Feedback truthiness (including scene tally program/preview) drives the
-	// rendered state and active flag, while precedence stays
-	// locked > disabled > action > feedback.
-	const tallyOn = !!(tile && tile.type === 'scene' && tallyState !== 'off');
+	// Feedback truthiness drives the rendered state and active flag, while
+	// precedence stays locked > disabled > action > feedback. Scene tally keeps
+	// its program/preview behaviour; other tiles with program/preview feedback
+	// (e.g. a button bound to scene.isPreview) are lit the same way.
+	const tallyOn = tallyState !== 'off';
 	const feedbackOn = on || tallyOn;
 	let state = 'idle';
 
