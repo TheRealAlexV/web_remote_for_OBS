@@ -1,9 +1,9 @@
 {
-	"name": "web-remote-for-obs",
+	"name": "ctrlbox",
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"check": "for f in js/*.js; do node --check \"$f\" || exit 1; done && node test/viewstate.mjs",
+		"check": "for f in $(find js -name '*.js'); do node --check \"$f\" || exit 1; done && node test/viewstate.mjs && node test/run-unit.mjs",
 		"smoke": "node test/smoke-browser.mjs"
 	},
 	"devDependencies": {

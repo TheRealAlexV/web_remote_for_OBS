@@ -1,12 +1,14 @@
-# Web remote for OBS
-Interface web para controlar o [OBS Studio](https://obsproject.com/) pelo servidor obs-websocket que já vem embutido no OBS.
+# CtrlBox
+O CtrlBox é uma interface web para controlar o [OBS Studio](https://obsproject.com/) pelo servidor obs-websocket que já vem embutido no OBS.
+
+É derivado do [web_remote_for_OBS](https://github.com/dvangennip/web_remote_for_OBS); veja [Licença](#licença) para os créditos e termos originais.
 
 [English](README.md)
 
 **[→ Demo online](https://dvangennip.github.io/web_remote_for_OBS/)** — dá para ver a interface por lá, mas uma página em `https` não consegue abrir uma conexão `ws://` com o OBS da sua máquina. Para controlar o OBS de verdade, sirva a pasta localmente como explicado abaixo.
 
 ## Captura de tela
-![prévia da interface com a barra de status no topo, as cenas no meio e os controles de áudio abaixo.](documents/web-remote-screenshot-v3.png "Interface principal do Web remote for OBS.")
+![prévia da interface com a barra de status no topo, as cenas no meio e os controles de áudio abaixo.](documents/web-remote-screenshot-v3.png "Interface principal do CtrlBox.")
 
 ## Requisitos
 - OBS Studio 28 ou mais novo. O OBS 28 foi a primeira versão a trazer o obs-websocket 5, então o servidor WebSocket já vem embutido; não há plugin para instalar.
