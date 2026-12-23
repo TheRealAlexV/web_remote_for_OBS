@@ -2,7 +2,7 @@
    style.css defines no custom properties, so nothing collides.
    Palette is lifted from style.css: page #222, panels #333/#444, accent teal #077,
    program red #d00, preview green #0c0. Tally is the red/green pair.
-   Contrast notes (WCAG AA, measured): see documents/ctrlbox-ux.md section 8.
+   Contrast notes (WCAG AA, measured): see documents/ctrlbox-ux.md section 7.
    No gradients, blur or glow are defined here on purpose. */
 :root {
 	/* surfaces (darkest to lightest) */
