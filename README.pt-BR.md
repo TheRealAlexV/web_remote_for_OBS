@@ -109,3 +109,12 @@ O exemplo acima escreve `Both` em `Name A` e `Name B`, ou `First` em `Name A` e 
 - [Unlicense](https://unlicense.org/): software livre e sem restrições, liberado para o domínio público.
 - O [obs-websocket-js](https://github.com/obs-websocket-community-projects/obs-websocket-js) 5.0.8 está vendorizado em `vendor/obs-ws.global.js` e é carregado como script comum, então o app não precisa de build nem de instalação para rodar. O `vendor/README.md` registra a origem do bundle e o SHA-256; a licença MIT está em `vendor/obs-websocket-js.LICENSE`.
 - Ícones: [Feather](https://feathericons.com/)
+
+## Recursos do CtrlBox e primeiros passos
+
+O guia completo está em [documents/ctrlbox-features.md](documents/ctrlbox-features.md) (em inglês). Resumo:
+
+- Sirva a raiz do repositório por HTTP (não abra `index.html` via `file://`), ou rode `node server/ctrlbox-server.mjs` e abra `http://127.0.0.1:8123`. O servidor local é opcional para o OBS e necessário para endpoints HTTP com `via: 'proxy'`.
+- Modos: **Remote** (padrão; lista de cenas/áudio, Switcher com PREVIEW/PROGRAM, CUT/AUTO, transição e taxa `s:ff`, T-Bar, FTB, Studio Mode, DSK, painel Camadas, esconder por prefixo, atalhos `T`/`S`/`F`/`1–0`); **Surface** (`?mode=surface`; construtor em grade com Edit/Run, paleta, páginas/perfis, inspetor, desfazer/refazer, confirmação em dois cliques ou segurar, Lock, 12 tipos de tile, ações OBS/HTTP, MIDI Learn, Stream Deck via WebHID); **Tally** (`?tally=NAME` ou `?mode=tally`).
+- Diálogo **Show**: monitores (fps 0–10, 0 desliga), cronômetro de show e Autopilot.
+- Testes: `npm run check` e `npm run smoke` (este exige `OBS_PASSWORD`; veja `test/smoke-browser.mjs`).
