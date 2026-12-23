@@ -77,6 +77,23 @@ export function sceneTargets (snapshot) {
 	return out;
 }
 
+/**
+ * Decide whether refresh() should talk to OBS.
+ *
+ * Connectivity is derived from whether the transport can actually be called,
+ * not solely from the last connection flag: a stale/false `connected` flag
+ * (e.g. missed bus event or wiring race) must not make the pane silently
+ * no-op. An explicit setConnected(false) after a disconnect event still wins,
+ * and a successful refresh response marks the pane connected again.
+ */
+export function refreshPlan ({ connected = false, explicitDisconnected = false, hasWrc = false } = {}) {
+	if (explicitDisconnected)
+		return { fetch: false, error: 'OBS not connected' };
+	if (!hasWrc)
+		return { fetch: false, error: connected ? null : 'OBS not connected' };
+	return { fetch: true, error: null };
+}
+
 function makeEl (doc, tag, className, text) {
 	const el = doc.createElement(tag);
 	if (className)
@@ -96,6 +113,8 @@ export default class LayersPane {
 		this.state = deps.state || null;
 		this.getScenes = typeof deps.getScenes === 'function' ? deps.getScenes : null;
 		this.connected = deps.connected !== undefined ? !!deps.connected : true;
+		// Only an explicit setConnected(false) blocks refresh(); see refreshPlan().
+		this._disconnectedExplicit = false;
 
 		this.rootEl = null;
 		this.el = null;
@@ -148,10 +167,17 @@ export default class LayersPane {
 		this._targets = this._currentTargets();
 		this._errors = [];
 
-		if (!this.connected || !this._canControl()) {
+		// Prefer real transport capability over the connection flag: if wrc.call
+		// works, attempt the fetch and mark connected on success (refreshPlan).
+		const plan = refreshPlan({
+			connected: this.connected,
+			explicitDisconnected: this._disconnectedExplicit,
+			hasWrc: !!this.wrc && typeof this.wrc.call === 'function',
+		});
+		if (!plan.fetch) {
 			this._items = [];
 			this._loading = false;
-			this._errors = this.connected ? [] : ['OBS not connected'];
+			this._errors = plan.error ? [plan.error] : [];
 			if (this._mounted)
 				this._render();
 			return;
@@ -184,6 +210,9 @@ export default class LayersPane {
 		this._items = results.flatMap((r) => r.items);
 		this._errors = results.filter((r) => r.error).map((r) => r.error);
 		this._loading = false;
+		// A successful call is proof of a live connection; clear a stale false flag.
+		if (!this.connected && results.some((r) => !r.error))
+			this.connected = true;
 		if (this._mounted)
 			this._render();
 	}
@@ -240,7 +269,9 @@ export default class LayersPane {
 
 	setConnected (connected) {
 		const next = !!connected;
-		if (next === this.connected)
+		const wasExplicit = this._disconnectedExplicit;
+		this._disconnectedExplicit = !next;
+		if (next === this.connected && wasExplicit === this._disconnectedExplicit)
 			return this;
 		this.connected = next;
 		if (!this._mounted)

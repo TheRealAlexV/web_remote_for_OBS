@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { formatRate, normalizeScenes } from '../../js/views/SwitcherPane.js';
+import SwitcherPane, { formatRate, normalizeScenes, normalizeTransitions } from '../../js/views/SwitcherPane.js';
 import { parseRate, clampDurationMs } from '../../js/obs/Switcher.js';
 
 // formatRate -> parseRate round trips at 30 fps for frame-aligned durations.
@@ -45,6 +45,92 @@ import { parseRate, clampDurationMs } from '../../js/obs/Switcher.js';
 	assert.deepEqual(normalizeScenes(null), []);
 	assert.deepEqual(normalizeScenes(undefined), []);
 	assert.deepEqual(normalizeScenes([null, {}, '', { sceneName: '' }, 'Ok']), ['Ok']);
+}
+
+// GetSceneTransitionList response parsing (obs-websocket 5.x shape).
+{
+	const response = {
+		transitions: [
+			{ transitionName: 'Fade', transitionType: 'fade', transitionDuration: 300 },
+			{ transitionName: 'Cut', transitionType: 'cut' },
+			{ transitionName: 'Fade' },
+			{ name: 'Slide' },
+			'StringStinger',
+			{ transitionName: '' },
+			null,
+		],
+		currentSceneTransitionName: 'Fade',
+	};
+	assert.deepEqual(normalizeTransitions(response), ['Fade', 'Cut', 'Slide', 'StringStinger']);
+	assert.deepEqual(normalizeTransitions({ responseData: response }), ['Fade', 'Cut', 'Slide', 'StringStinger']);
+	assert.deepEqual(normalizeTransitions({ responseData: { responseData: response } }), ['Fade', 'Cut', 'Slide', 'StringStinger']);
+	assert.deepEqual(normalizeTransitions(null), []);
+	assert.deepEqual(normalizeTransitions(undefined), []);
+	assert.deepEqual(normalizeTransitions({ transitions: 'bad' }), []);
+	assert.deepEqual(normalizeTransitions({ transitions: [{ transitionName: '' }, {}] }), []);
+}
+
+// DSK probe: a hung probe times out, retries once, then settles unavailable.
+{
+	const dsk = {
+		available: null,
+		lastError: null,
+		calls: 0,
+		probe () {
+			this.calls += 1;
+			return new Promise(() => {}); // never settles
+		},
+	};
+	const pane = new SwitcherPane({ dsk, probeTimeoutMs: 10, connected: false });
+	await pane._probeDsk();
+	assert.equal(dsk.calls, 2, 'one retry after timeout');
+	assert.equal(pane._probing, false, '_probing cleared after timeout');
+	assert.equal(pane._dskProbeState, 'unavailable');
+	assert.ok(pane._dskProbeError && /timed out/.test(pane._dskProbeError.message));
+	assert.equal(dsk.available, false);
+	assert.ok(dsk.lastError && /timed out/.test(dsk.lastError.message));
+}
+
+// DSK probe: first attempt stalls, retry succeeds -> ok state.
+{
+	const dsk = {
+		available: null,
+		lastError: null,
+		calls: 0,
+		probe () {
+			this.calls += 1;
+			if (this.calls === 1)
+				return new Promise(() => {});
+			this.available = true;
+			return Promise.resolve(true);
+		},
+	};
+	const pane = new SwitcherPane({ dsk, probeTimeoutMs: 10 });
+	await pane._probeDsk();
+	assert.equal(dsk.calls, 2);
+	assert.equal(pane._probing, false);
+	assert.equal(pane._dskProbeState, 'ok');
+	assert.equal(pane._dskProbeError, null);
+}
+
+// DSK probe: synchronous probe throw is caught, retried, and settled.
+{
+	const dsk = {
+		available: null,
+		lastError: null,
+		calls: 0,
+		probe () {
+			this.calls += 1;
+			throw new Error('boom');
+		},
+	};
+	const pane = new SwitcherPane({ dsk, probeTimeoutMs: 10 });
+	await pane._probeDsk();
+	assert.equal(dsk.calls, 2);
+	assert.equal(pane._probing, false);
+	assert.equal(pane._dskProbeState, 'unavailable');
+	assert.equal(dsk.available, false);
+	assert.ok(/boom/.test(dsk.lastError.message));
 }
 
 console.log('views-switcher: ok');

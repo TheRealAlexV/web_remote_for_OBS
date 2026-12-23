@@ -61,6 +61,28 @@ export function normalizeScenes (list) {
 }
 
 /**
+ * Normalize a GetSceneTransitionList response into unique transition names.
+ * obs-websocket 5.x: { transitions: [{ transitionName, ... }], currentSceneTransitionName }.
+ * Accepts a nested responseData wrapper and plain-string entries defensively.
+ */
+export function normalizeTransitions (response) {
+	let res = response;
+	for (let depth = 0; depth < 3 && res && typeof res === 'object' && 'responseData' in res; depth++)
+		res = res.responseData;
+	if (!res || typeof res !== 'object')
+		return [];
+	const list = Array.isArray(res.transitions) ? res.transitions
+		: (Array.isArray(res.sceneTransitions) ? res.sceneTransitions : []);
+	const out = [];
+	for (const t of list) {
+		const name = typeof t === 'string' ? t : (t && (t.transitionName || t.name));
+		if (name && !out.includes(name))
+			out.push(name);
+	}
+	return out;
+}
+
+/**
  * Format milliseconds as an OBS "s:ff" rate string at `fps` frames per second.
  * Uses DEFAULT_DURATION_MS when ms is not finite. Rounds frames to nearest.
  */
@@ -124,6 +146,13 @@ export default class SwitcherPane {
 		this._rateFocused = false;
 		this._rateBusy = false;
 		this._probing = false;
+		this._dskProbeState = null; // null | 'probing' | 'ok' | 'unavailable'
+		this._dskProbeError = null;
+		this._probeTimeoutMs = Number.isFinite(deps.probeTimeoutMs) && deps.probeTimeoutMs > 0
+			? Number(deps.probeTimeoutMs)
+			: 5000;
+		this._setTimeout = typeof deps.setTimeout === 'function' ? deps.setTimeout : null;
+		this._clearTimeout = typeof deps.clearTimeout === 'function' ? deps.clearTimeout : null;
 		this._dskPending = new Set();
 		this._mounted = false;
 
@@ -394,15 +423,8 @@ export default class SwitcherPane {
 		if (!wrc || typeof wrc.call !== 'function')
 			return;
 		try {
-			const res = await wrc.call('GetTransitionList');
-			const list = res && Array.isArray(res.transitions) ? res.transitions : [];
-			const names = [];
-			for (const t of list) {
-				const name = typeof t === 'string' ? t : (t && (t.transitionName || t.name));
-				if (name && !names.includes(name))
-					names.push(name);
-			}
-			this._transitions = names;
+			const res = await wrc.call('GetSceneTransitionList');
+			this._transitions = normalizeTransitions(res);
 		} catch (e) {
 			// Keep whatever state.currentName tells us; the select degrades to that.
 			this._transitions = [];
@@ -471,6 +493,11 @@ export default class SwitcherPane {
 		const canControl = this._canControl();
 		if (this.el) {
 			this.el.dataset.connected = connected ? 'true' : 'false';
+			this.el.dataset.dskProbe = this._dskProbeState || 'idle';
+			if (this._dskProbeError)
+				this.el.dataset.dskError = 'true';
+			else
+				delete this.el.dataset.dskError;
 		}
 		if (this._els.status) {
 			this._els.status.hidden = connected;
@@ -587,13 +614,76 @@ export default class SwitcherPane {
 		if (this._probing || !this.dsk || typeof this.dsk.probe !== 'function')
 			return;
 		this._probing = true;
+		const wasUnavailable = this._dskProbeState === 'unavailable';
+		this._dskProbeState = 'probing';
 		try {
-			await this.dsk.probe();
-		} catch {}
-		this._probing = false;
-		if (this._mounted) {
-			this._renderDsk();
-			this._sync();
+			let lastError = null;
+			for (let attempt = 0; attempt < 2; attempt++) {
+				const outcome = await this._probeDskOnce();
+				if (outcome.ok) {
+					this._dskProbeState = 'ok';
+					this._dskProbeError = null;
+					return;
+				}
+				lastError = outcome.error || new Error('downstream-keyer probe failed');
+				this._dskProbeError = lastError;
+			}
+			// Both attempts timed out / failed: settle as unavailable, never hang.
+			this._dskProbeState = 'unavailable';
+			if (this.dsk.available === null)
+				this.dsk.available = false;
+			if (!this.dsk.lastError)
+				this.dsk.lastError = lastError;
+			if (!wasUnavailable && this.toast)
+				this.toast(`DSK controls unavailable: ${errorText(lastError)}`, 'error');
+		} catch (e) {
+			// Defensive: sync throws or a broken probe() never leave _probing set.
+			this._dskProbeState = 'unavailable';
+			this._dskProbeError = e;
+			if (this.dsk.available === null)
+				this.dsk.available = false;
+			if (!this.dsk.lastError)
+				this.dsk.lastError = e;
+			if (!wasUnavailable && this.toast)
+				this.toast(`DSK controls unavailable: ${errorText(e)}`, 'error');
+		} finally {
+			this._probing = false;
+			if (this._mounted) {
+				this._renderDsk();
+				this._sync();
+			}
+		}
+	}
+
+	/**
+	 * One probe attempt bounded by _probeTimeoutMs. Resolves { ok, error } and
+	 * never rejects, so a stalled wrc.call cannot block the retry guard.
+	 */
+	async _probeDskOnce () {
+		const ms = this._probeTimeoutMs;
+		const setT = this._setTimeout || setTimeout;
+		const clearT = this._clearTimeout || clearTimeout;
+		let timer = null;
+		try {
+			const probePromise = Promise.resolve()
+				.then(() => this.dsk.probe())
+				.then((value) => {
+					if (value === false || this.dsk.available === false)
+						return { ok: false, error: this.dsk.lastError || new Error('downstream-keyer unavailable') };
+					return { ok: true, value };
+				});
+			const timeoutPromise = new Promise((resolve) => {
+				timer = setT(() => resolve({
+					ok: false,
+					error: new Error(`DSK probe timed out after ${ms}ms`),
+				}), ms);
+			});
+			return await Promise.race([probePromise, timeoutPromise]);
+		} catch (e) {
+			return { ok: false, error: e };
+		} finally {
+			if (timer !== null && timer !== undefined)
+				clearT(timer);
 		}
 	}
 
@@ -813,6 +903,8 @@ export default class SwitcherPane {
 		this._mounted = false;
 		this._dskPending.clear();
 		this._probing = false;
+		this._dskProbeState = null;
+		this._dskProbeError = null;
 	}
 
 	destroy () {

@@ -126,10 +126,16 @@ import { meterDbText, meterLevels } from '../../js/surface/tiles/MeterTile.js';
 	assert.equal(prog.tallyState, 'program');
 	assert.equal(prog.badge, 'PROGRAM');
 	assert.equal(prog.tally.program, true);
+	assert.equal(prog.state, 'on', 'program feedback drives state on');
+	assert.equal(prog.active, true, 'program feedback drives active');
+	assert.equal(prog.on, true);
 
 	const prev = deriveTile(scene, [{ binding: { type: 'scene.isPreview' }, value: true }], {});
 	assert.equal(prev.tallyState, 'preview');
 	assert.equal(prev.badge, 'PREVIEW');
+	assert.equal(prev.state, 'on', 'preview feedback drives state on');
+	assert.equal(prev.active, true, 'preview feedback drives active');
+	assert.equal(prev.on, true);
 
 	const both = deriveTile(scene, [
 		{ binding: { type: 'scene.isProgram' }, value: true },
@@ -137,6 +143,13 @@ import { meterDbText, meterLevels } from '../../js/surface/tiles/MeterTile.js';
 	], {});
 	assert.equal(both.tallyState, 'both');
 	assert.equal(both.badge, 'PROGRAM + PREVIEW');
+	assert.equal(both.state, 'on');
+	assert.equal(both.active, true);
+
+	// locked precedence still wins over feedback-driven state
+	const lockedPreview = deriveTile(scene, [{ binding: { type: 'scene.isPreview' }, value: true }], { locked: true });
+	assert.equal(lockedPreview.state, 'locked');
+	assert.equal(lockedPreview.active, true);
 }
 
 {

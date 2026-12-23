@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import {
+import LayersPane, {
 	normalizeSceneItems,
 	applyItemEnabled,
 	sceneTargets,
+	refreshPlan,
 } from '../../js/views/LayersPane.js';
 
 // Missing / malformed responses normalize to an empty list.
@@ -85,6 +86,41 @@ import {
 		{ role: 'preview', name: 'Slides', uuid: null },
 	]);
 	assert.deepEqual(sceneTargets(null), []);
+}
+
+// Connectivity decision: wrc capability wins over a stale flag; explicit disconnect wins over all.
+{
+	assert.deepEqual(refreshPlan({ connected: false, explicitDisconnected: false, hasWrc: true }), { fetch: true, error: null });
+	assert.deepEqual(refreshPlan({ connected: true, explicitDisconnected: false, hasWrc: true }), { fetch: true, error: null });
+	assert.deepEqual(refreshPlan({ connected: false, explicitDisconnected: true, hasWrc: true }), { fetch: false, error: 'OBS not connected' });
+	assert.deepEqual(refreshPlan({ connected: true, explicitDisconnected: true, hasWrc: true }), { fetch: false, error: 'OBS not connected' });
+	assert.deepEqual(refreshPlan({ connected: true, explicitDisconnected: false, hasWrc: false }), { fetch: false, error: null });
+	assert.deepEqual(refreshPlan({ connected: false, explicitDisconnected: false, hasWrc: false }), { fetch: false, error: 'OBS not connected' });
+	assert.deepEqual(refreshPlan(), { fetch: false, error: 'OBS not connected' });
+
+	// Behaviour: connected flag false but working wrc -> refresh fetches and flips connected.
+	const calls = [];
+	const wrc = {
+		async call (type, data) {
+			calls.push({ type, data });
+			return { sceneItems: [{ sceneItemId: 1, sourceName: 'Logo', sceneItemEnabled: true, sceneItemIndex: 0 }] };
+		},
+	};
+	const pane = new LayersPane({ wrc, state: { program: { name: 'Main' }, preview: {}, studioMode: false }, connected: false });
+	pane._mounted = false;
+	await pane.refresh();
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0].type, 'GetSceneItemList');
+	assert.equal(pane.connected, true, 'successful call marks pane connected');
+	assert.equal(pane._items.length, 1);
+
+	// Explicit setConnected(false) still blocks refresh.
+	pane.setConnected(false);
+	const before = calls.length;
+	await pane.refresh();
+	assert.equal(calls.length, before, 'explicit disconnect no-ops refresh');
+	assert.equal(pane._errors.length, 1);
+	assert.ok(/OBS not connected/.test(pane._errors[0]));
 }
 
 console.log('views-layers: ok');

@@ -155,4 +155,40 @@ function mockWrc (callImpl) {
 	assert.ok(dsk.lastError);
 }
 
+// probe timeout -> settles unavailable even if wrc.call never resolves
+{
+	const wrc = mockWrc(() => new Promise(() => {}));
+	const dsk = new Dsk(wrc, { probeTimeoutMs: 10 });
+	const started = Date.now();
+	assert.equal(await dsk.probe(), false);
+	assert.equal(dsk.available, false);
+	assert.ok(dsk.lastError && /timed out/.test(dsk.lastError.message));
+	assert.ok(Date.now() - started < 1000, 'probe settled promptly');
+}
+
+// injected timers drive the timeout deterministically and clear the timer
+{
+	const timers = [];
+	const cleared = [];
+	const wrc = mockWrc(() => new Promise(() => {}));
+	const dsk = new Dsk(wrc, {
+		probeTimeoutMs: 1234,
+		setTimeout: (fn, ms) => {
+			const handle = { fn, ms };
+			timers.push(handle);
+			return handle;
+		},
+		clearTimeout: (handle) => { cleared.push(handle); },
+	});
+	const pending = dsk.probe();
+	assert.equal(timers.length, 1);
+	assert.equal(timers[0].ms, 1234);
+	timers[0].fn();
+	assert.equal(await pending, false);
+	assert.equal(dsk.available, false);
+	assert.ok(/timed out/.test(dsk.lastError.message));
+	assert.equal(cleared.length, 1);
+	assert.equal(cleared[0], timers[0]);
+}
+
 console.log('obs-dsk: ok');

@@ -110,6 +110,11 @@ export function deriveTile (tile, entries = [], opts = {}) {
 
 	const interactive = INTERACTIVE_TYPES.has(tile && tile.type);
 	const actionState = opts.action && opts.action !== 'idle' ? opts.action : null;
+	// Feedback truthiness (including scene tally program/preview) drives the
+	// rendered state and active flag, while precedence stays
+	// locked > disabled > action > feedback.
+	const tallyOn = !!(tile && tile.type === 'scene' && tallyState !== 'off');
+	const feedbackOn = on || tallyOn;
 	let state = 'idle';
 
 	if (opts.locked)
@@ -118,7 +123,7 @@ export function deriveTile (tile, entries = [], opts = {}) {
 		state = 'disabled';
 	else if (actionState)
 		state = actionState;
-	else if (interactive && on)
+	else if (interactive && feedbackOn)
 		state = 'on';
 
 	const stateBadge = state === 'locked' ? 'LOCKED'
@@ -135,8 +140,8 @@ export function deriveTile (tile, entries = [], opts = {}) {
 
 	return {
 		state,
-		on     : interactive && (on || (tile && tile.type === 'scene' && tallyState !== 'off')),
-		active : on,
+		on     : interactive && feedbackOn,
+		active : feedbackOn,
 		value,
 		level,
 		text,

@@ -73,6 +73,11 @@ export default class Dsk {
 		this.dskers = new Map(); // name -> {name, scene, tie, channel, oldScene, raw}
 		this.rawResponse = null;
 		this.lastError = null;
+		this.probeTimeoutMs = Number.isFinite(options.probeTimeoutMs) && options.probeTimeoutMs > 0
+			? Number(options.probeTimeoutMs)
+			: 5000;
+		this._setTimeout = typeof options.setTimeout === 'function' ? options.setTimeout : null;
+		this._clearTimeout = typeof options.clearTimeout === 'function' ? options.clearTimeout : null;
 		this._listeners = new Map();
 		this._eventHandler = null;
 
@@ -107,12 +112,35 @@ export default class Dsk {
 		this._eventHandler = null;
 	}
 
+	/**
+	 * Bound a call: if wrc.call never settles (e.g. socket not yet identified),
+	 * reject after probeTimeoutMs so available never stays null forever.
+	 */
+	async _callWithTimeout (fn, ms) {
+		const setT = this._setTimeout || setTimeout;
+		const clearT = this._clearTimeout || clearTimeout;
+		let timer = null;
+		try {
+			const work = Promise.resolve().then(fn);
+			const timeout = new Promise((_, reject) => {
+				timer = setT(
+					() => reject(new Error(`downstream-keyer probe timed out after ${ms}ms`)),
+					ms,
+				);
+			});
+			return await Promise.race([work, timeout]);
+		} finally {
+			if (timer !== null && timer !== undefined)
+				clearT(timer);
+		}
+	}
+
 	async probe () {
 		try {
-			const res = await this.wrc.call('CallVendorRequest', {
+			const res = await this._callWithTimeout(() => this.wrc.call('CallVendorRequest', {
 				vendorName: this.vendorName,
 				requestType: 'get_downstream_keyers',
-			});
+			}), this.probeTimeoutMs);
 			this.rawResponse = res;
 			const entries = normalizeEntries(res && 'responseData' in res ? res.responseData : res);
 			this.dskers.clear();

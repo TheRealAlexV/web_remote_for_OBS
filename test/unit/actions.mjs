@@ -399,15 +399,21 @@ const OBS_TABLE = [
 	},
 	{
 		name: 'dsk.on',
-		action: { type: 'dsk.on', params: { sceneName: 'Main', sceneItemId: 9 } },
-		request: 'SetSceneItemEnabled',
-		data: { sceneName: 'Main', sceneItemId: 9, sceneItemEnabled: true },
+		action: { type: 'dsk.on', params: { dskName: 'DSK1', scene: 'Main' } },
+		request: 'CallVendorRequest',
+		data: { vendorName: 'downstream-keyer', requestType: 'dsk_select_scene', requestData: { dsk_name: 'DSK1', scene: 'Main' } },
 	},
 	{
 		name: 'dsk.off',
-		action: { type: 'dsk.off', params: { sceneName: 'Main', sceneItemId: 9 } },
-		request: 'SetSceneItemEnabled',
-		data: { sceneName: 'Main', sceneItemId: 9, sceneItemEnabled: false },
+		action: { type: 'dsk.off', params: { dskName: 'DSK1' } },
+		request: 'CallVendorRequest',
+		data: { vendorName: 'downstream-keyer', requestType: 'dsk_select_scene', requestData: { dsk_name: 'DSK1', scene: '' } },
+	},
+	{
+		name: 'dsk.tie',
+		action: { type: 'dsk.tie', params: { dskName: 'DSK1', tie: true } },
+		request: 'CallVendorRequest',
+		data: { vendorName: 'downstream-keyer', requestType: 'dsk_set_tie', requestData: { dsk_name: 'DSK1', tie: true } },
 	},
 	{
 		name: 'autopilot.start default hotkey',
@@ -472,15 +478,76 @@ for (const row of OBS_TABLE) {
 	});
 }
 
-test('obs: dsk.toggle reads then inverts sceneItemEnabled', async () => {
-	const wrc = mockWrc((type) => (type === 'GetSceneItemEnabled' ? { sceneItemEnabled: true } : {}));
+test('obs: dsk.toggle reads vendor keyer then selects scene or empty', async () => {
+	const wrc = mockWrc((type, data) => {
+		if (type === 'CallVendorRequest' && data.requestType === 'get_downstream_keyer')
+			return { responseData: { dsk_name: 'DSK1', scene: '' } };
+		return { ok: true };
+	});
 	const { ctx } = makeCtx({ wrc, tile: { id: 't1', label: 'T', safety: { confirm: 'none' } } });
 	const registry = obsRegistry();
-	const result = await registry.run({ adapter: 'obs', type: 'dsk.toggle', params: { sceneUuid: 'su-9', sceneItemId: 4 } }, ctx);
+	const result = await registry.run({ adapter: 'obs', type: 'dsk.toggle', params: { dskName: 'DSK1', scene: 'Cam' } }, ctx);
 	ok(result.ok, 'dsk.toggle ok');
-	eq(wrc.calls.map((c) => c.requestType), ['GetSceneItemEnabled', 'SetSceneItemEnabled'], 'dsk.toggle calls');
-	eq(wrc.calls[0].requestData, { sceneUuid: 'su-9', sceneItemId: 4 }, 'dsk.toggle first data');
-	eq(wrc.calls[1].requestData, { sceneUuid: 'su-9', sceneItemId: 4, sceneItemEnabled: false }, 'dsk.toggle second data');
+	eq(wrc.calls.map((c) => c.requestType), ['CallVendorRequest', 'CallVendorRequest'], 'dsk.toggle calls');
+	eq(wrc.calls[0].requestData, {
+		vendorName: 'downstream-keyer',
+		requestType: 'get_downstream_keyer',
+		requestData: { dsk_name: 'DSK1' },
+	}, 'dsk.toggle read payload');
+	eq(wrc.calls[1].requestData, {
+		vendorName: 'downstream-keyer',
+		requestType: 'dsk_select_scene',
+		requestData: { dsk_name: 'DSK1', scene: 'Cam' },
+	}, 'dsk.toggle on payload');
+
+	const wrcOn = mockWrc((type, data) => {
+		if (type === 'CallVendorRequest' && data.requestType === 'get_downstream_keyer')
+			return { responseData: { DSK1: { scene: 'Logo' } } };
+		return { ok: true };
+	});
+	const { ctx: ctx2 } = makeCtx({ wrc: wrcOn, tile: { id: 't1', label: 'T', safety: { confirm: 'none' } } });
+	const result2 = await registry.run({ adapter: 'obs', type: 'dsk.toggle', params: { dskName: 'DSK1', scene: 'Cam' } }, ctx2);
+	ok(result2.ok, 'dsk.toggle on->off ok');
+	eq(wrcOn.calls[1].requestData, {
+		vendorName: 'downstream-keyer',
+		requestType: 'dsk_select_scene',
+		requestData: { dsk_name: 'DSK1', scene: '' },
+	}, 'dsk.toggle off payload');
+});
+
+test('obs: dsk.on requires scene and dsk actions validate dskName', async () => {
+	const wrc = mockWrc();
+	const { ctx } = makeCtx({ wrc, tile: { id: 't1', label: 'T', safety: { confirm: 'none' } } });
+	const registry = obsRegistry();
+	const noScene = await registry.run({ adapter: 'obs', type: 'dsk.on', params: { dskName: 'DSK1' } }, ctx);
+	eq(noScene.ok, false, 'dsk.on without scene fails');
+	includes(noScene.error, 'scene required', 'dsk.on scene error');
+	eq(wrc.calls.length, 0, 'dsk.on missing scene makes no call');
+
+	const noName = await registry.run({ adapter: 'obs', type: 'dsk.off', params: {} }, ctx);
+	eq(noName.ok, false, 'dsk.off without dskName fails');
+	includes(noName.error, 'dskName', 'dsk.off dskName error');
+	eq(wrc.calls.length, 0, 'dsk.off missing name makes no call');
+});
+
+test('obs: dsk.active feedback polls vendor get_downstream_keyer', async () => {
+	const wrc = mockWrc((type, data) => {
+		if (type === 'CallVendorRequest' && data.requestType === 'get_downstream_keyer')
+			return { responseData: { dsk_name: 'DSK1', scene: 'Logo' } };
+		return {};
+	});
+	const active = await obsAdapter.readFeedback('dsk.active', { dskName: 'DSK1' }, { wrc });
+	eq(active, true, 'dsk.active on');
+	eq(wrc.calls.length, 1, 'dsk.active single call');
+	eq(wrc.calls[0].requestType, 'CallVendorRequest', 'dsk.active request');
+	eq(wrc.calls[0].requestData, {
+		vendorName: 'downstream-keyer',
+		requestType: 'get_downstream_keyer',
+		requestData: { dsk_name: 'DSK1' },
+	}, 'dsk.active payload');
+
+	const wrcOff = mockWrc(() => ({ responseData: { scene: '' } }));
+	eq(await obsAdapter.readFeedback('dsk.active', { dskName: 'DSK1' }, { wrc: wrcOff }), false, 'dsk.active off');
 });
 
 test('obs: studio.toggle without enabled reads then toggles', async () => {
@@ -993,7 +1060,7 @@ test('describe(): complete JSON-friendly metadata for every action and feedback 
 		'studio.toggle', 'transition.set', 'transition.duration', 'stream.toggle', 'record.toggle',
 		'record.pause', 'replay.save', 'vcam.toggle', 'input.mute', 'input.volume', 'input.monitorType',
 		'filter.enabled', 'text.set', 'media.action', 'sceneItem.enabled', 'projector.open',
-		'screenshot.save', 'hotkey.trigger', 'dsk.on', 'dsk.off', 'dsk.toggle', 'autopilot.start',
+		'screenshot.save', 'hotkey.trigger', 'dsk.on', 'dsk.off', 'dsk.toggle', 'dsk.tie', 'autopilot.start',
 		'autopilot.stop', 'timer.start', 'timer.stop', 'timer.reset', 'raw',
 	];
 	const obsTypes = new Set(obs.actions.map((action) => action.type));

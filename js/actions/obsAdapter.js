@@ -24,6 +24,9 @@
 export const id = 'obs';
 export const label = 'OBS Studio';
 
+// obs-downstream-keyer plugin vendor (matches js/obs/Dsk.js).
+const DSK_VENDOR = 'downstream-keyer';
+
 const p = (name, type, label, extra = {}) => ({ name, type, label, ...extra });
 
 const SCENE_PARAMS = [
@@ -44,6 +47,18 @@ const INPUT_PARAMS = [
 const SCENE_ITEM_PARAMS = [
 	...SCENE_PARAMS,
 	p('sceneItemId', 'number', 'Scene item ID', { required: true, help: 'Numeric item id inside the scene (GetSceneItemId).' }),
+];
+
+const DSK_NAME_PARAM = p('dskName', 'string', 'DSK name', {
+	required: true,
+	help: 'downstream-keyer keyer name, e.g. DSK1.',
+});
+
+const DSK_PARAMS = [
+	DSK_NAME_PARAM,
+	p('scene', 'string', 'Scene', {
+		help: 'Scene to show on the keyer. Required for dsk.on; leave empty to turn it off.',
+	}),
 ];
 
 const HOTKEY_NAME_PARAM = p('hotkeyName', 'string', 'Hotkey name', { help: 'From GetHotkeyList.' });
@@ -120,7 +135,7 @@ export const FEEDBACK = [
 	{ type: 'sceneItem.enabled', label: 'Scene item visible', params: SCENE_ITEM_PARAMS },
 	{ type: 'studio.enabled', label: 'Studio mode enabled', params: [] },
 	...STAT_FEEDBACK,
-	{ type: 'dsk.active', label: 'DSK active', params: SCENE_ITEM_PARAMS },
+	{ type: 'dsk.active', label: 'DSK active', params: [DSK_NAME_PARAM] },
 ];
 
 const ALL_FEEDBACK_TYPES = FEEDBACK.map((entry) => entry.type);
@@ -342,21 +357,34 @@ const ACTIONS = [
 	},
 	{
 		type: 'dsk.on',
-		label: 'DSK on',
-		params: SCENE_ITEM_PARAMS,
+		label: 'DSK on (show scene)',
+		params: DSK_PARAMS,
 		feedback: ['dsk.active'],
 	},
 	{
 		type: 'dsk.off',
 		label: 'DSK off',
-		params: SCENE_ITEM_PARAMS,
+		params: [DSK_NAME_PARAM],
 		feedback: ['dsk.active'],
 	},
 	{
 		type: 'dsk.toggle',
 		label: 'DSK toggle',
-		params: SCENE_ITEM_PARAMS,
+		params: DSK_PARAMS,
 		feedback: ['dsk.active'],
+	},
+	{
+		type: 'dsk.tie',
+		label: 'DSK tie to transition',
+		params: [
+			DSK_NAME_PARAM,
+			p('tie', 'boolean', 'Tie to transition', {
+				required: true,
+				default: true,
+				help: 'true takes the DSK with the transition; false keeps it independent.',
+			}),
+		],
+		feedback: [],
 	},
 	{
 		type: 'autopilot.start',
@@ -510,6 +538,57 @@ function mediaActionValue (value) {
 	if (!known.has(key))
 		throw new Error(`unknown media action: ${raw}`);
 	return `OBS_WEBSOCKET_MEDIA_INPUT_ACTION_${key.toUpperCase()}`;
+}
+
+function dskSceneRequired (value) {
+	if (typeof value !== 'string' || !value)
+		throw new Error('scene required');
+	return value;
+}
+
+function unwrapVendorResponse (res) {
+	let inner = res;
+	for (let depth = 0; depth < 3 && inner && typeof inner === 'object' && 'responseData' in inner; depth++)
+		inner = inner.responseData;
+	return inner;
+}
+
+/**
+ * Defensively read a downstream-keyer scene name from get_downstream_keyer /
+ * get_downstream_keyers shapes (plain object, nested, array, name->object map).
+ */
+function dskSceneFromResponse (res, dskName) {
+	const inner = unwrapVendorResponse(res);
+	const objects = [];
+	const consider = (value, preferred = false) => {
+		if (!value || typeof value !== 'object')
+			return;
+		if (preferred)
+			objects.unshift(value);
+		else
+			objects.push(value);
+	};
+	if (Array.isArray(inner)) {
+		for (const item of inner)
+			consider(item);
+	} else if (inner && typeof inner === 'object') {
+		if (dskName && inner.dsk_name === dskName)
+			consider(inner, true);
+		else
+			consider(inner);
+		for (const [key, value] of Object.entries(inner)) {
+			if (!value || typeof value !== 'object')
+				continue;
+			const name = value.dsk_name ?? value.name ?? key;
+			consider(value, !!dskName && name === dskName);
+		}
+	}
+	for (const item of objects) {
+		const scene = item.scene ?? item.current_scene ?? item.currentScene ?? item.new_scene ?? item.source;
+		if (typeof scene === 'string' && scene)
+			return scene;
+	}
+	return '';
 }
 
 function hotkeyData (params, fallbackName) {
@@ -693,21 +772,48 @@ export async function run (action, ctx = {}) {
 			}
 			case 'hotkey.trigger':
 				return await callObs(wrc, 'TriggerHotkeyByName', hotkeyData(params, null));
-			case 'dsk.on':
-				return await callObs(wrc, 'SetSceneItemEnabled', {
-					...sceneItemTarget(params),
-					sceneItemEnabled: true,
+			case 'dsk.on': {
+				const dskName = requiredString(params.dskName, 'dskName');
+				const scene = dskSceneRequired(params.scene);
+				return await callObs(wrc, 'CallVendorRequest', {
+					vendorName: DSK_VENDOR,
+					requestType: 'dsk_select_scene',
+					requestData: { dsk_name: dskName, scene },
 				});
-			case 'dsk.off':
-				return await callObs(wrc, 'SetSceneItemEnabled', {
-					...sceneItemTarget(params),
-					sceneItemEnabled: false,
+			}
+			case 'dsk.off': {
+				const dskName = requiredString(params.dskName, 'dskName');
+				return await callObs(wrc, 'CallVendorRequest', {
+					vendorName: DSK_VENDOR,
+					requestType: 'dsk_select_scene',
+					requestData: { dsk_name: dskName, scene: '' },
 				});
+			}
 			case 'dsk.toggle': {
-				const target = sceneItemTarget(params);
-				const current = await wrc.call('GetSceneItemEnabled', target);
-				const next = !(current && current.sceneItemEnabled);
-				return await callObs(wrc, 'SetSceneItemEnabled', { ...target, sceneItemEnabled: next });
+				const dskName = requiredString(params.dskName, 'dskName');
+				const current = await wrc.call('CallVendorRequest', {
+					vendorName: DSK_VENDOR,
+					requestType: 'get_downstream_keyer',
+					requestData: { dsk_name: dskName },
+				});
+				const currentScene = dskSceneFromResponse(current, dskName);
+				const scene = currentScene ? '' : dskSceneRequired(params.scene);
+				return await callObs(wrc, 'CallVendorRequest', {
+					vendorName: DSK_VENDOR,
+					requestType: 'dsk_select_scene',
+					requestData: { dsk_name: dskName, scene },
+				});
+			}
+			case 'dsk.tie': {
+				const dskName = requiredString(params.dskName, 'dskName');
+				const raw = params.tie;
+				const tie = raw === true || raw === 'true' || raw === 1 || raw === 'on' ? true
+					: (raw === false || raw === 'false' || raw === 0 || raw === 'off' ? false : Boolean(raw));
+				return await callObs(wrc, 'CallVendorRequest', {
+					vendorName: DSK_VENDOR,
+					requestType: 'dsk_set_tie',
+					requestData: { dsk_name: dskName, tie },
+				});
 			}
 			case 'autopilot.start':
 				return await callObs(wrc, 'TriggerHotkeyByName', hotkeyData(params, 'CtrlBox.Autopilot.Start'));
@@ -990,21 +1096,16 @@ export async function readFeedback (type, params = {}, ctx = {}) {
 	}
 
 	if (type === 'dsk.active') {
-		const target = sceneItemTarget(params);
+		const dskName = requiredString(params.dskName, 'dskName');
 		const dsk = await stateCall(state, ['getDsk'], [params]);
 		if (dsk !== undefined)
 			return typeof dsk === 'boolean' ? dsk : boolOf(dsk);
-		const item = await stateCall(state, ['getSceneItem'], [params]);
-		if (item !== undefined) {
-			if (typeof item === 'boolean')
-				return item;
-			if (typeof item.enabled === 'boolean')
-				return item.enabled;
-			if (typeof item.sceneItemEnabled === 'boolean')
-				return item.sceneItemEnabled;
-		}
-		const response = await obsCall(ctx, 'GetSceneItemEnabled', target);
-		return !!(response && response.sceneItemEnabled);
+		const response = await obsCall(ctx, 'CallVendorRequest', {
+			vendorName: DSK_VENDOR,
+			requestType: 'get_downstream_keyer',
+			requestData: { dsk_name: dskName },
+		});
+		return dskSceneFromResponse(response, dskName) !== '';
 	}
 
 	throw new Error(`Unknown OBS feedback: ${type}`);
