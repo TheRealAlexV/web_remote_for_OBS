@@ -6,7 +6,10 @@
 	<title>CtrlBox</title>
 	<script type='text/javascript' src='vendor/obs-ws.global.js'></script>
 	<script type='module' src='js/base.js'></script>
+	<link rel="stylesheet" href="css/ctrlbox-tokens.css" />
 	<link rel="stylesheet" href="style.css" />
+	<link rel="stylesheet" href="css/ctrlbox-surface.css" />
+	<link rel="stylesheet" href="css/ctrlbox-switcher.css" />
 	<link rel="icon" href="icons/ctrlbox.svg" type="image/svg+xml" />
 	<link rel="alternate icon" href="favicon.ico" />
 </head>
@@ -104,7 +107,23 @@
 				</svg>
 			</button>
 		</div>
-		<nav id="cb_modes" hidden></nav>
+		<div id="cb_mode_tools" class="status-item cb-mode-tools" hidden>
+			<button type="button" id="cb_btn_edit" class="status-button small-button cb-mode-button" aria-pressed="false" title="Edit surface tiles">Edit</button>
+			<button type="button" id="cb_btn_lock" class="status-button small-button cb-mode-button" aria-pressed="false" title="Lock surface actions and editing">Lock</button>
+		</div>
+		<div id="cb_stats" class="status-item cb-stats" title="OBS performance" hidden>
+			<span id="cb_stat_lag" class="cb-stat">Lag --</span>
+			<span id="cb_stat_disk" class="cb-stat">Disk --</span>
+			<span id="cb_stat_bitrate" class="cb-stat">Bitrate --</span>
+			<span id="cb_stat_dropped" class="cb-stat">Dropped --</span>
+		</div>
+		<div id="cb_timer" class="status-item cb-timer" title="Show timer" hidden>
+			<span id="cb_timer_text">00:00</span>
+		</div>
+		<nav id="cb_modes" aria-label="CtrlBox mode">
+			<button type="button" id="cb_mode_remote" class="status-button small-button cb-mode-tab" data-mode="remote" aria-pressed="true">Remote</button>
+			<button type="button" id="cb_mode_surface" class="status-button small-button cb-mode-tab" data-mode="surface" aria-pressed="false">Surface</button>
+		</nav>
 	</div>
 	<ul id="status_edit_list" class="source-list">
 		<li id="obs_ws_connection_edit_list" class="source-item status-edit-item">
@@ -207,6 +226,14 @@
 		<ul id="scene_list" class="scene-list">
 		</ul>
 		<button id="btn_transition" class="top-button hidden" title="Transition preview to program">T</button>
+	</div>
+	<section id="cb_surface_mode" hidden aria-label="Surface">
+		<div id="cb_surface"></div>
+	</section>
+	<section id="cb_tally" hidden aria-label="Tally"></section>
+	<div id="cb_remote_panes" class="cb-remote-panes">
+		<section id="cb_switcher_root" class="cb-remote-pane" aria-label="Switcher"></section>
+		<section id="cb_layers_root" class="cb-remote-pane" aria-label="Layers"></section>
 	</div>
 	<div class="control-list">
 		<ul id="audio_list" class="audio-list"></ul>

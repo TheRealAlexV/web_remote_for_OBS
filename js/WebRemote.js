@@ -4,6 +4,8 @@ import SourceAudio from './SourceAudio.js';
 import SourceText, {source_name as source_name_of} from './SourceText.js';
 import ViewState, {STORAGE_KEY} from './ViewState.js';
 import {scene_key as scene_key_of, input_key as input_key_of} from './keys.js';
+import Hotkeys from './input/Hotkeys.js';
+import { toast } from './core/Toast.js';
 
 // the one definition of "this input is a text source"
 function is_text_kind (kind) {
@@ -57,10 +59,21 @@ export default class WebRemote {
 		this.virtualcam_active  = false;
 		this.outputs            = [];
 
-		// keyboard shortcuts: bind once and register for the page lifetime, so a
-		// reconnect cannot stack a second listener on the old, still-live one
-		this.handle_key_event_bound = this.handle_key_event.bind(this);
-		window.addEventListener('keydown', this.handle_key_event_bound, false);
+		// keyboard shortcuts (Remote view only): Hotkeys owns the event listener,
+		// matching the original t/s/f/0-9 behaviour and the editable-target guard.
+		this.mode = 'remote';
+		this.hotkeys = new Hotkeys({
+			transition: () => this.transition(),
+			studioMode: () => this.toggle_studio_mode(),
+			fullscreen: () => this.toggle_fullscreen(),
+			scene: (mapped) => {
+				const i = mapped && Number.isInteger(mapped.index) ? mapped.index : -1;
+				const scene = i >= 0 ? this.scene_list[i] : null;
+				if (scene && scene.sceneName && this.scenes[scene.sceneName])
+					this.scenes[scene.sceneName].set_scene(!!(mapped && mapped.shift));
+			}
+		});
+		this.hotkeys.attach(window);
 
 		// bumped on every disconnect so an in-flight poll tick can tell whether
 		// the connection it started under is still the current one
@@ -382,6 +395,11 @@ export default class WebRemote {
 		// program and preview state after a scene list change
 		this.on_scene_changed({ sceneName: data.currentProgramSceneName });
 		this.on_preview_changed({ sceneName: data.currentPreviewSceneName });
+
+		// SwitcherPane lists scenes independently of this DOM; refresh it once the
+		// scene payload arrives.
+		if (this.ctrlbox && this.ctrlbox.switcherPane)
+			this.ctrlbox.switcherPane.refresh();
 	}
 
 	// the live sequence the store arranges, filtered down to what is visible
@@ -2175,45 +2193,197 @@ export default class WebRemote {
 		}
 	}
 
-	handle_key_event (inEvent) {
-		// avoid 'silencing' input fields
-		if (inEvent.target && inEvent.target.nodeName.toLowerCase() === 'input') {
-			return;
-		} else if (inEvent && inEvent.preventDefault) {
-			inEvent.preventDefault();
+	// --- CtrlBox integration (modes, surface tools, timer, stats) --------------
+
+	init_ctrlbox (ctrlbox) {
+		this.ctrlbox = ctrlbox;
+		const doc = document;
+
+		// Mode tabs in the status bar (Remote | Surface).
+		this.mode_tabs = new Map();
+		const modes = doc.getElementById('cb_modes');
+		if (modes) {
+			modes.hidden = false;
+			const buttons = modes.querySelectorAll('button[data-mode]');
+			for (const button of buttons) {
+				this.mode_tabs.set(button.dataset.mode, button);
+				button.addEventListener('click', () => {
+					this.set_mode(button.dataset.mode, true);
+				}, false);
+			}
 		}
 
-		switch (inEvent.keyCode) {
-			case 84: // t
-				this.transition();
-				break;
-			case 83: // s
-				this.toggle_studio_mode();
-				break;
-			case 70: // f
-				this.toggle_fullscreen();
-				break;
-			case 48: // 0
-			case 49: // 1
-			case 50: // 2
-			case 51:
-			case 52:
-			case 53:
-			case 54:
-			case 55:
-			case 56: // 8
-			case 57: // 9
-				// 0 is handled as 10th scene (with index - 1 = 9)
-				var i = (inEvent.keyCode == 48) ? 9 : inEvent.keyCode - 49;
-				
-				if (this.scene_list[i] && this.scenes[this.scene_list[i].sceneName]) {
-					this.scenes[ this.scene_list[i].sceneName ].set_scene( inEvent.shiftKey );
+		// Surface tools: Edit and Lock (only visible in Surface mode).
+		this.edit_button = doc.getElementById('cb_btn_edit');
+		this.lock_button = doc.getElementById('cb_btn_lock');
+		if (this.edit_button) {
+			this.edit_button.addEventListener('click', () => {
+				const app = ctrlbox.surfaceApp;
+				if (!app) return;
+				if (app.setEditing(!app.editing))
+					this.sync_surface_buttons();
+			}, false);
+		}
+		if (this.lock_button) {
+			this.lock_button.addEventListener('click', () => {
+				const next = !(ctrlbox.settings && ctrlbox.settings.doc && ctrlbox.settings.doc.lock);
+				ctrlbox.settings.update((d) => { d.lock = next; });
+				const app = ctrlbox.surfaceApp;
+				if (app) {
+					if (next && app.editing) app.setEditing(false);
+					app.refresh();
 				}
-				break;
-			default:
-				break;
+				toast(next ? 'Surface locked' : 'Surface unlocked', 'info');
+				this.sync_surface_buttons();
+			}, false);
 		}
 
-		return false;
+		// Stats chips driven by StatsPoller snapshots.
+		this.stats_els = {
+			box    : doc.getElementById('cb_stats'),
+			lag    : doc.getElementById('cb_stat_lag'),
+			disk   : doc.getElementById('cb_stat_disk'),
+			bitrate: doc.getElementById('cb_stat_bitrate'),
+			dropped: doc.getElementById('cb_stat_dropped')
+		};
+		if (ctrlbox.stats && typeof ctrlbox.stats.on === 'function')
+			ctrlbox.stats.on('change', (snap) => this.render_stats(snap));
+
+		// Show timer display (Settings.showTimer.enabled gates visibility).
+		this.timer_el = doc.getElementById('cb_timer');
+		this.timer_text = doc.getElementById('cb_timer_text');
+		const timer_cfg = (ctrlbox.settings && ctrlbox.settings.doc && ctrlbox.settings.doc.showTimer) || {};
+		if (ctrlbox.showTimer) {
+			ctrlbox.showTimer.onTick = (text) => {
+				if (this.timer_text) this.timer_text.textContent = text;
+			};
+			if (timer_cfg.enabled === true) {
+				if (this.timer_el) this.timer_el.hidden = false;
+				if (this.timer_text) this.timer_text.textContent = ctrlbox.showTimer.formatted();
+				ctrlbox.showTimer.start();
+			} else if (this.timer_el) {
+				this.timer_el.hidden = true;
+			}
+		}
+
+		// Switcher / Layers panes in the Remote layout.
+		const switcher_root = doc.getElementById('cb_switcher_root');
+		if (switcher_root && ctrlbox.switcherPane)
+			ctrlbox.switcherPane.mount(switcher_root);
+
+		const layers_root = doc.getElementById('cb_layers_root');
+		if (layers_root && ctrlbox.layersPane)
+			ctrlbox.layersPane.mount(layers_root);
+
+		// Surface builder canvas (its section is hidden unless Surface mode).
+		const surface_root = doc.getElementById('cb_surface');
+		if (surface_root && ctrlbox.surfaceApp && !ctrlbox.surfaceApp.rootEl)
+			ctrlbox.surfaceApp.mount(surface_root);
+
+		// Full-screen tally page (?tally=NAME or ?mode=tally).
+		if (ctrlbox.tally) {
+			const tally_root = doc.getElementById('cb_tally');
+			if (tally_root) ctrlbox.tally.mount(tally_root);
+		}
+	}
+
+	set_mode (mode, persist = false) {
+		const next = (mode === 'surface' || mode === 'tally') ? mode : 'remote';
+		this.mode = next;
+
+		if (document.body) {
+			document.body.classList.toggle('cb-mode-remote', next === 'remote');
+			document.body.classList.toggle('cb-mode-surface', next === 'surface');
+			document.body.classList.toggle('cb-mode-tally', next === 'tally');
+		}
+
+		const surface_section = document.getElementById('cb_surface_mode');
+		if (surface_section) surface_section.hidden = next !== 'surface';
+
+		const tally_section = document.getElementById('cb_tally');
+		if (tally_section) tally_section.hidden = next !== 'tally';
+
+		const tools = document.getElementById('cb_mode_tools');
+		if (tools) tools.hidden = next !== 'surface';
+
+		if (this.mode_tabs) {
+			for (const [name, button] of this.mode_tabs) {
+				const active = name === next;
+				button.setAttribute('aria-pressed', active ? 'true' : 'false');
+				button.classList.toggle('active', active);
+			}
+		}
+
+		// Remote keyboard shortcuts are active only in Remote mode.
+		if (this.hotkeys) {
+			if (next === 'remote')
+				this.hotkeys.attach(window);
+			else
+				this.hotkeys.detach();
+		}
+
+		const c = this.ctrlbox;
+		if (c) {
+			c.mode = next;
+			if (next !== 'surface' && c.surfaceApp && c.surfaceApp.editing)
+				c.surfaceApp.setEditing(false);
+			if (next === 'surface' && c.surfaceApp)
+				c.surfaceApp.refresh();
+			if (persist && next !== 'tally' && c.settings)
+				c.settings.update((d) => { d.activeMode = next; });
+			if (typeof c.syncMeterDemand === 'function')
+				c.syncMeterDemand();
+		}
+
+		this.sync_surface_buttons();
+		return next;
+	}
+
+	sync_surface_buttons () {
+		const c = this.ctrlbox;
+		if (!c) return;
+		const app = c.surfaceApp;
+		const editing = !!(app && app.editing);
+		const locked = !!(c.settings && c.settings.doc && c.settings.doc.lock);
+
+		if (this.edit_button) {
+			this.edit_button.setAttribute('aria-pressed', editing ? 'true' : 'false');
+			this.edit_button.textContent = editing ? 'Done' : 'Edit';
+			this.edit_button.disabled = locked && !editing;
+			this.edit_button.title = locked ? 'Unlock first to edit tiles' : (editing ? 'Finish editing' : 'Edit tiles');
+		}
+
+		if (this.lock_button) {
+			this.lock_button.setAttribute('aria-pressed', locked ? 'true' : 'false');
+			this.lock_button.textContent = locked ? 'Locked' : 'Lock';
+			this.lock_button.title = locked ? 'Unlock surface actions and editing' : 'Lock surface actions and editing';
+		}
+	}
+
+	render_stats (snapshot) {
+		const els = this.stats_els;
+		if (!els || !els.box) return;
+		const s = snapshot || {};
+		const num = (value) => {
+			if (value === null || value === undefined || value === '') return null;
+			const n = Number(value);
+			return Number.isFinite(n) ? n : null;
+		};
+
+		const lag = num(s.renderAverageFrameTime);
+		const disk = num(s.diskSpaceAvailable);
+		const bitrate = num(s.kbps !== undefined && s.kbps !== null ? s.kbps : s.bitrate);
+		const dropped = num(s.droppedFrames !== undefined && s.droppedFrames !== null ? s.droppedFrames : s.skippedFrames);
+
+		if (els.lag)
+			els.lag.textContent = 'Lag ' + (lag === null ? '--' : Math.round(lag) + ' ms');
+		if (els.disk)
+			els.disk.textContent = 'Disk ' + (disk === null ? '--' : (disk >= 1024 ? (disk / 1024).toFixed(1) + ' GB' : Math.round(disk) + ' MB'));
+		if (els.bitrate)
+			els.bitrate.textContent = 'Bitrate ' + (bitrate === null ? '--' : Math.round(bitrate) + ' kbps');
+		if (els.dropped)
+			els.dropped.textContent = 'Dropped ' + (dropped === null ? '--' : Math.round(dropped));
+
+		els.box.hidden = false;
 	}
 }

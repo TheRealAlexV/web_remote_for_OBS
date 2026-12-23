@@ -7,7 +7,10 @@
  *	batch(requests, options)        -> Promise<Array<{ok, requestType, data, error}>>
  *	on(eventName, handler) / off(eventName, handler)
  *	connect() / disconnect()
+ *	reidentify({ eventSubscriptions })   (protocol op 3, used by EventDemand)
  */
+
+import { getObsCredentials, setObsCredentials } from './core/Credentials.js';
 
 const DEFAULT_PORT          = 4455;
 const RECONNECT_BASE_DELAY  = 1000;
@@ -15,23 +18,55 @@ const RECONNECT_MAX_DELAY   = 30000;
 
 const LIFECYCLE_EVENTS = new Set(['connected', 'disconnected', 'error', 'identifyFailed']);
 
-// All subscription categories plus the high-volume meters and per-input active state.
-const EVENT_SUBSCRIPTIONS = (typeof OBSWebSocket.EventSubscription === 'object')
-	? OBSWebSocket.EventSubscription.All
-		| OBSWebSocket.EventSubscription.InputVolumeMeters
-		| OBSWebSocket.EventSubscription.InputActiveStateChanged
-	: 4095 | 65536 | 131072; // All | InputVolumeMeters | InputActiveStateChanged
+const EVENT_ENUM = (typeof OBSWebSocket !== 'undefined' && typeof OBSWebSocket.EventSubscription === 'object')
+	? OBSWebSocket.EventSubscription
+	: null;
+
+// Base subscription: all regular categories plus per-input active state. The
+// high-volume InputVolumeMeters bit is per-demand through EventDemand, never
+// forced on every connection.
+const ALWAYS_EVENT_BITS = EVENT_ENUM && Number.isFinite(Number(EVENT_ENUM.InputActiveStateChanged))
+	? Number(EVENT_ENUM.InputActiveStateChanged)
+	: 131072; // InputActiveStateChanged
+
+const EVENT_SUBSCRIPTIONS = EVENT_ENUM && Number.isFinite(Number(EVENT_ENUM.All))
+	? (Number(EVENT_ENUM.All) | ALWAYS_EVENT_BITS) >>> 0
+	: (4095 | 131072) >>> 0; // All | InputActiveStateChanged
+
+/** Combine a host (may already carry :port or be a ws URL) with a separate port override. */
+function compose_host (host, port) {
+	const h = String(host || '').trim();
+	const p = String(port || '').trim();
+
+	if (!h)
+		return '';
+
+	if (/^(wss?|https?):\/\//i.test(h))
+		return h;
+
+	if (!p)
+		return h;
+
+	return h.replace(/:\d+$/, '') + ':' + p;
+}
 
 export default class WebRemoteConnection {
-	constructor () {
+	constructor (options = {}) {
 		this.connected              = false;
 		this.authenticated          = false;
 		this.latest_connection_data = undefined;
 
 		this.obs                    = new OBSWebSocket();
 
-		this.host                   = localStorage.getItem('host') || 'localhost:' + DEFAULT_PORT;
-		this.password               = localStorage.getItem('password') || '';
+		const stored                = getObsCredentials();
+		const host                  = options.host !== undefined ? options.host : stored.host;
+		const port                  = options.port !== undefined ? options.port : stored.port;
+		const composed_host         = compose_host(host, port);
+
+		this.host                   = composed_host || 'localhost:' + DEFAULT_PORT;
+		this.password               = options.password !== undefined ? String(options.password || '') : String(stored.password || '');
+		this.remember               = options.remember !== undefined ? !!options.remember : !!stored.remember;
+		this.eventSubscriptions     = EVENT_SUBSCRIPTIONS;
 		this.secure                 = false;
 		this.secure_host            = false;
 
@@ -74,6 +109,31 @@ export default class WebRemoteConnection {
 
 	async call (requestType, requestData) {
 		return await this.obs.call(requestType, requestData);
+	}
+
+	/**
+	 * Reidentify the websocket with a new event subscription mask (protocol op 3).
+	 * EventDemand passes { eventSubscriptions: mask }; a bare number is accepted too.
+	 */
+	async reidentify (options = {}) {
+		const requested = (options && typeof options === 'object' && options.eventSubscriptions !== undefined)
+			? options.eventSubscriptions
+			: options;
+		const mask = Number(requested);
+
+		if (!Number.isFinite(mask) || mask < 0)
+			throw new TypeError('reidentify: eventSubscriptions mask required');
+
+		// InputActiveStateChanged is not a high-volume meter; keep it on so the audio
+		// activity indicator stays live no matter what EventDemand asks for.
+		const effective = (mask | ALWAYS_EVENT_BITS) >>> 0;
+
+		this.eventSubscriptions = effective;
+
+		if (this.obs && typeof this.obs.reidentify === 'function')
+			return await this.obs.reidentify(effective);
+
+		throw new Error('reidentify: obs-websocket not available');
 	}
 
 	async safeCall (requestType, requestData) {
@@ -162,7 +222,7 @@ export default class WebRemoteConnection {
 		this.message_output.classList.remove('alert');
 
 		try {
-			await this.obs.connect(target.url, this.password || undefined, { eventSubscriptions: EVENT_SUBSCRIPTIONS });
+			await this.obs.connect(target.url, this.password || undefined, { eventSubscriptions: this.eventSubscriptions });
 
 			// let the version lookup finish so callers see obsVersion right after connect()
 			if (this._identified_promise)
@@ -380,8 +440,12 @@ export default class WebRemoteConnection {
 		this.host     = host;
 		this.password = password;
 
-		localStorage.setItem('host', host);
-		localStorage.setItem('password', password);
+		setObsCredentials({
+			host    : host,
+			port    : '',
+			password: password,
+			remember: this.remember
+		});
 
 		if (this.isConnected)
 			this.disconnect();

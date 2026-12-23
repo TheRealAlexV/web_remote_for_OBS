@@ -1777,3 +1777,108 @@ XX VIEW CURATION
 	height: 18px;
 	accent-color: #48d;
 }
+
+/*--------------------------------------------------------------
+CtrlBox L8 glue: mode tabs, surface/tally visibility, stats chips
+--------------------------------------------------------------*/
+
+#cb_modes {
+	display: flex;
+}
+
+#cb_modes[hidden],
+#cb_mode_tools[hidden],
+#cb_stats[hidden],
+#cb_timer[hidden],
+#cb_surface_mode[hidden],
+#cb_tally[hidden],
+#cb_remote_panes[hidden] {
+	display: none !important;
+}
+
+#cb_mode_remote[aria-pressed="true"],
+#cb_mode_surface[aria-pressed="true"],
+#cb_btn_edit[aria-pressed="true"],
+#cb_btn_lock[aria-pressed="true"] {
+	background-color: var(--cb-accent);
+	border-color: var(--cb-accent-text);
+	color: var(--cb-accent-text);
+}
+
+#cb_btn_edit[disabled] {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.cb-stats {
+	gap: 10px;
+	font-size: 0.8rem;
+	color: var(--cb-text-muted);
+}
+
+.cb-stat {
+	white-space: nowrap;
+}
+
+.cb-timer {
+	font-variant-numeric: tabular-nums;
+}
+
+.cb-remote-panes {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 15px;
+	margin: 10px 5px;
+	align-items: flex-start;
+}
+
+#cb_switcher_root {
+	flex: 1 1 520px;
+	min-width: 0;
+}
+
+#cb_layers_root {
+	flex: 0 1 280px;
+	min-width: 0;
+}
+
+#cb_surface_mode {
+	flex: 1 1 auto;
+	min-height: 0;
+	height: calc(100vh - 44px);
+}
+
+#cb_surface {
+	height: 100%;
+	min-height: 0;
+}
+
+#cb_tally {
+	position: fixed;
+	inset: 0;
+	z-index: 50;
+	overflow: auto;
+	background: var(--cb-bg);
+}
+
+/* Surface mode hides the Remote list panes and shows the builder canvas. */
+body.cb-mode-surface .wr-view-bar,
+body.cb-mode-surface .scene-box,
+body.cb-mode-surface .control-list,
+body.cb-mode-surface #source_list,
+body.cb-mode-surface #status_edit_list,
+body.cb-mode-surface #cb_remote_panes {
+	display: none !important;
+}
+
+/* Tally mode is the full-screen tally page only. */
+body.cb-mode-tally .status-list,
+body.cb-mode-tally #status_edit_list,
+body.cb-mode-tally .wr-view-bar,
+body.cb-mode-tally .scene-box,
+body.cb-mode-tally .control-list,
+body.cb-mode-tally #source_list,
+body.cb-mode-tally #cb_remote_panes,
+body.cb-mode-tally #cb_surface_mode {
+	display: none !important;
+}
