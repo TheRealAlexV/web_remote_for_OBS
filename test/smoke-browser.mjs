@@ -998,9 +998,9 @@ async function runCurationChecks () {
 	await evaluate(`document.getElementById('wr_hidden_btn').click()`);
 	await pass('the hidden panel offers a way back',
 		`!document.getElementById('wr_hidden_panel').hidden &&
-			document.querySelectorAll('#wr_hidden_panel .wr-panel-button').length > 0`, 10000);
+			document.querySelectorAll('#wr_hidden_panel .wr-panel-row .wr-panel-button').length > 0`, 10000);
 
-	await evaluate(`document.querySelector('#wr_hidden_panel .wr-panel-button').click()`);
+	await evaluate(`document.querySelector('#wr_hidden_panel .wr-panel-row .wr-panel-button').click()`);
 	await pass('a hidden item can be brought back',
 		`document.getElementById('wr_hidden_btn').textContent.trim() !== ${JSON.stringify(hidden_lbl)}`, 10000);
 
@@ -1549,6 +1549,7 @@ async function cdpDrag (start, end, steps = 8) {
 async function cdpKeyPress (key) {
 	const codes = {
 		ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+		Enter: 13, Escape: 27,
 	};
 	const vk = codes[key] || 0;
 	await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk });
@@ -1931,8 +1932,60 @@ async function runCtrlBoxChecks (pageUrl) {
 			/NO SIGNAL|No signal/i.test(text) && /Reconnecting/i.test(text);
 	})()`, 15000);
 
-	// 9. Proxy endpoint unavailable state: not implemented as UI in this build (recorded as L9 gap).
-	console.log('SKIP: via:"proxy" endpoint proxy-unavailable (greyed/disabled) UI — no settings/endpoint UI or unavailable-state indicator exists in this build (httpAdapter only builds /api/proxy requests). Recorded as L9 gap; assertion intentionally skipped.');
+	// 9. Endpoints dialog: no local CtrlBox server -> proxy endpoints unavailable.
+	await cdp.send('Page.navigate', { url: pageUrl + '?mode=remote' });
+	await pass('?mode=remote reloads before the Endpoints dialog checks', `Boolean(window.ctrlbox) && Boolean(document.getElementById('cb_endpoints_btn')) && document.body.classList.contains('cb-mode-remote')`, 15000);
+	await boxClick('#cb_endpoints_btn');
+	await pass('Endpoints dialog opens and reports CtrlBox server not running (proxy endpoints unavailable)', `(() => {
+		const panel = document.getElementById('cb_endpoints_panel');
+		const btn = document.getElementById('cb_endpoints_btn');
+		if (!panel || panel.hidden || !btn) return false;
+		if (btn.getAttribute('aria-expanded') !== 'true') return false;
+		if (panel.getAttribute('role') !== 'dialog') return false;
+		if (panel.dataset.serverAvailable !== 'false') return false;
+		const banner = panel.querySelector('.cb-ep-health');
+		const text = panel.textContent || '';
+		return !!banner && banner.classList.contains('cb-ep-health--unavailable') &&
+			/CtrlBox server not running — proxy endpoints unavailable/.test(text);
+	})()`, 10000);
+	await boxClick('#cb_endpoints_panel button[data-preset-id="shockbox"]');
+	await pass('importing ShockBox preset adds a proxy endpoint row marked unavailable/greyed', `(() => {
+		const panel = document.getElementById('cb_endpoints_panel');
+		const row = panel && panel.querySelector('[data-endpoint-id="shockbox"]');
+		if (!row) return false;
+		if (row.dataset.available !== 'false') return false;
+		if (!row.classList.contains('cb-ep-row--unavailable')) return false;
+		const badge = row.querySelector('.cb-ep-badge');
+		if (!badge || !badge.classList.contains('cb-ep-badge--unavailable')) return false;
+		if (!/proxy · unavailable/.test(badge.textContent || '')) return false;
+		if (!/proxy endpoint disabled/.test(row.textContent || '')) return false;
+		return !!row.querySelector('button[aria-label^="Remove endpoint"]');
+	})()`, 5000);
+	const storedShock = await evaluate(`Boolean((window.ctrlbox.settings.doc.endpoints || []).some((ep) => ep && ep.id === 'shockbox' && ep.via === 'proxy'))`);
+	if (!storedShock)
+		throw new Error('ShockBox preset was not persisted into settings.endpoints');
+	console.log('PASS: ShockBox preset endpoint persisted in settings.endpoints with via:proxy');
+	// Remove the test endpoint again so the rest of the harness sees the original settings.
+	await boxClick('#cb_endpoints_panel [data-endpoint-id="shockbox"] button[aria-label^="Remove endpoint"]');
+	await pass('removing the test ShockBox endpoint restores the endpoint list', `!document.querySelector('#cb_endpoints_panel [data-endpoint-id="shockbox"]') && !((window.ctrlbox.settings.doc.endpoints || []).some((ep) => ep && ep.id === 'shockbox'))`, 3000);
+	await boxClick('#cb_endpoints_panel .cb-ep-close');
+	await pass('Endpoints dialog Close hides the panel and clears aria-expanded', `document.getElementById('cb_endpoints_panel').hidden === true && document.getElementById('cb_endpoints_btn').getAttribute('aria-expanded') === 'false'`, 3000);
+
+	// 10. Show dialog: opens with monitor/timer/autopilot controls; Escape closes it.
+	await boxClick('#cb_show_btn');
+	await pass('Show button opens #cb_show_panel with monitor, timer and autopilot controls', `(() => {
+		const panel = document.getElementById('cb_show_panel');
+		const btn = document.getElementById('cb_show_btn');
+		if (!panel || panel.hidden || !btn) return false;
+		if (panel.getAttribute('role') !== 'dialog') return false;
+		if (btn.getAttribute('aria-expanded') !== 'true') return false;
+		const ids = ['cb_show_mon_fps', 'cb_show_mon_width', 'cb_show_timer_enabled', 'cb_show_timer_mode', 'cb_show_timer_duration',
+			'cb_show_timer_toggle', 'cb_show_timer_reset', 'cb_show_timer_status',
+			'cb_show_auto_dwell', 'cb_show_auto_wait', 'cb_show_auto_toggle', 'cb_show_auto_status'];
+		return ids.every((id) => !!panel.querySelector('#' + id));
+	})()`, 3000);
+	await cdpKeyPress('Escape');
+	await pass('Escape closes the Show dialog and clears aria-expanded', `document.getElementById('cb_show_panel').hidden === true && document.getElementById('cb_show_btn').getAttribute('aria-expanded') === 'false'`, 3000);
 }
 
 
@@ -1971,8 +2024,16 @@ try {
 
 	cdp.on('Log.entryAdded', params => {
 		const entry = params.entry || {};
-		if (entry.level === 'error')
-			logErrors.push(`${entry.source || 'log'}: ${entry.text}`);
+		if (entry.level !== 'error')
+			return;
+		// The smoke test runs from a bare static server, not ctrlbox-server: the app's
+		// /api/health probe is expected to 404 (and the Endpoints dialog checks prove
+		// that failure is rendered as "server not running"). Any other failed resource
+		// still fails assertNoPageErrors.
+		if (entry.source === 'network' && /\/api\/health(?:\?|$)/.test(entry.url || '') && /404/.test(entry.text || ''))
+			return;
+		const where = entry.url ? ` (${entry.url})` : '';
+		logErrors.push(`${entry.source || 'log'}: ${entry.text}${where}`);
 	});
 
 	await cdp.send('Page.enable');
