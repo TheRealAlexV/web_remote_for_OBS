@@ -124,6 +124,8 @@
 			<button type="button" id="cb_mode_remote" class="status-button small-button cb-mode-tab" data-mode="remote" aria-pressed="true">Remote</button>
 			<button type="button" id="cb_mode_surface" class="status-button small-button cb-mode-tab" data-mode="surface" aria-pressed="false">Surface</button>
 		</nav>
+		<button type="button" id="cb_streamdeck_btn" class="status-button small-button cb-status-action" title="Elgato Stream Deck (WebHID)">Stream Deck: Connect</button>
+		<button type="button" id="cb_endpoints_btn" class="status-button small-button cb-status-action" aria-expanded="false" aria-controls="cb_endpoints_panel" title="HTTP endpoints and local server health">Endpoints</button>
 	</div>
 	<ul id="status_edit_list" class="source-list">
 		<li id="obs_ws_connection_edit_list" class="source-item status-edit-item">
@@ -238,6 +240,7 @@
 	<div class="control-list">
 		<ul id="audio_list" class="audio-list"></ul>
 	</div>
+	<div id="cb_endpoints_panel" class="cb-endpoints-panel" role="dialog" aria-label="HTTP endpoints" hidden></div>
 	<ul id="source_list" class="source-list">
 		<!-- Possibility to add items here to directly edit text sources in OBS. See docs for info. -->
 	</ul>

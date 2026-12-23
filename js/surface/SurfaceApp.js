@@ -50,6 +50,7 @@ import Palette, { createTileOverrides, paletteItem } from './Palette.js';
 import Inspector from './Inspector.js';
 import PageBar from './PageBar.js';
 import { deriveTile, bindingIsNumeric, whenMatches } from './tiles/base.js';
+import { sortTilesRowMajor, tileIndexForKey } from '../input/StreamDeck.js';
 
 // Action-side aliases only: old action names that map to a different catalog
 // action. Do not alias names that are themselves real OBS actions
@@ -259,6 +260,7 @@ export class SurfaceApp {
 		this.store = this.deps.store;
 		this.registry = this.deps.registry;
 		this.feedback = this.deps.feedback;
+		this.midi = this.deps.midi || null;
 		this.rootEl = null;
 		this._editing = false;
 		this._explicitLock = false;
@@ -331,6 +333,10 @@ export class SurfaceApp {
 			onMoveOrder  : (dir) => this.interactions.moveOrder(dir),
 			canMoveEarlier: (tile) => this._canMoveOrder(tile, -1),
 			canMoveLater : (tile) => this._canMoveOrder(tile, 1),
+			midiState    : () => this.midiState(),
+			onMidiLearn  : (tileId) => this.learnMidi(tileId),
+			onMidiCancel : () => this.cancelMidiLearn(),
+			onMidiClear  : (tileId) => this.clearMidi(tileId),
 		});
 	}
 
@@ -1019,7 +1025,82 @@ export class SurfaceApp {
 			this._toggleLocal.set(tile.id, next);
 			this._updateTileState(tile.id);
 		}
-		this._runPhase(tile, 'press', extra);
+		return this._runPhase(tile, 'press', extra);
+	}
+
+	// --- external inputs (MIDI / Stream Deck) ---------------------------------
+
+	activeTiles () {
+		const page = this._currentPage();
+		return page ? sortTilesRowMajor(page.tiles || []) : [];
+	}
+
+	triggerTile (tileId, opts = {}) {
+		const page = this._currentPage();
+		if (!page || !tileId)
+			return Promise.resolve({ ok: false, skipped: 'no-page' });
+		if (this._editing && !opts.allowEdit)
+			return Promise.resolve({ ok: false, skipped: 'edit-mode' });
+		if (this._isLocked())
+			return Promise.resolve({ ok: false, skipped: 'locked' });
+		const tile = (page.tiles || []).find((entry) => entry.id === tileId);
+		if (!tile || tile.inert)
+			return Promise.resolve({ ok: false, skipped: 'missing' });
+		const result = this._activateTile(tile, { source: opts.source || 'external' });
+		return Promise.resolve({ ok: true, tile, result });
+	}
+
+	triggerTileIndex (keyIndex, opts = {}) {
+		const page = this._currentPage();
+		if (!page)
+			return Promise.resolve({ ok: false, skipped: 'no-page' });
+		if (this._editing && !opts.allowEdit)
+			return Promise.resolve({ ok: false, skipped: 'edit-mode' });
+		const tile = tileIndexForKey(page.tiles || [], keyIndex);
+		if (!tile)
+			return Promise.resolve({ ok: false, skipped: 'missing' });
+		return this.triggerTile(tile.id, opts);
+	}
+
+	midiState () {
+		const midi = this.midi;
+		if (!midi || typeof midi.isSupported !== 'function' || !midi.isSupported())
+			return { supported: false, reason: 'WebMIDI is not available in this browser (navigator.requestMIDIAccess missing)' };
+		return { supported: true, reason: '' };
+	}
+
+	async learnMidi (tileId) {
+		const midi = this.midi;
+		if (!midi || typeof midi.learn !== 'function' || !midi.isSupported())
+			throw new Error(this.midiState().reason);
+		const binding = await midi.learn(tileId);
+		const page = this._currentPage();
+		const tile = page && (page.tiles || []).find((entry) => entry.id === tileId);
+		if (!tile)
+			throw new Error('Selected tile is no longer on this page');
+		const input = {
+			...((tile.input && typeof tile.input === 'object') ? tile.input : {}),
+			midi: { channel: Number(binding.channel), type: binding.type === 'cc' ? 'cc' : 'note', number: Number(binding.number) },
+		};
+		const updated = this._patchTile(tileId, { input });
+		if (updated && this.inspector && typeof this.inspector.setTile === 'function')
+			this.inspector.setTile(updated);
+		return binding;
+	}
+
+	cancelMidiLearn () {
+		if (this.midi && typeof this.midi.cancelLearn === 'function')
+			this.midi.cancelLearn();
+	}
+
+	clearMidi (tileId) {
+		const page = this._currentPage();
+		const tile = page && (page.tiles || []).find((entry) => entry.id === tileId);
+		const input = { ...((tile && tile.input && typeof tile.input === 'object') ? tile.input : {}) };
+		delete input.midi;
+		const updated = this._patchTile(tileId, { input });
+		if (updated && this.inspector && typeof this.inspector.setTile === 'function')
+			this.inspector.setTile(updated);
 	}
 
 	_onPressStart (tile, ev) {

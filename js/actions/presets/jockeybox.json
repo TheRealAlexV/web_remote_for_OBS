@@ -1,0 +1,40 @@
+{
+  "id": "jockeybox",
+  "name": "JockeyBox",
+  "endpoint": {
+    "id": "jockeybox",
+    "name": "JockeyBox",
+    "baseUrl": "http://127.0.0.1:17890",
+    "via": "proxy",
+    "healthPath": "/state",
+    "pollMs": 1000
+  },
+  "actions": [
+    {
+      "name": "Play sound",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "jockeybox", "method": "POST", "path": "/sounds/{{id}}/play", "body": {} }
+      }
+    },
+    {
+      "name": "Stop all",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "jockeybox", "method": "POST", "path": "/stop-all", "body": {} }
+      }
+    }
+  ],
+  "feedback": [
+    {
+      "name": "Player state",
+      "binding": {
+        "adapter": "http",
+        "type": "poll",
+        "params": { "endpoint": "jockeybox", "path": "/state", "jsonPath": "$", "everyMs": 1000 }
+      }
+    }
+  ]
+}

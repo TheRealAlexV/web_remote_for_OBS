@@ -8,6 +8,7 @@
  * access.
  */
 import { TILE_TYPES } from './schema.js';
+import { bindingLabel } from '../input/Midi.js';
 
 export const CONFIRM_LABELS = [
 	{ value: 'none', label: 'None' },
@@ -365,6 +366,8 @@ export class Inspector {
 		this._phase = 'press';
 		this._actionForm = null;    // { adapter, type, values: {}, editingIndex, errors: {} }
 		this._feedbackForm = null;  // { adapter, type, values: {}, options: {}, editingIndex, errors: {} }
+		this._midiPending = false;
+		this._midiError = '';
 		this._renderedTile = false;
 	}
 
@@ -387,6 +390,10 @@ export class Inspector {
 		const changed = !this._tile || !tile || this._tile.id !== tile.id;
 		this._tile = tile || null;
 		if (changed) {
+			if (this._midiPending && typeof this.opts.onMidiCancel === 'function')
+				this.opts.onMidiCancel();
+			this._midiPending = false;
+			this._midiError = '';
 			this._actionForm = null;
 			this._feedbackForm = null;
 		}
@@ -394,6 +401,10 @@ export class Inspector {
 	}
 
 	clear () {
+		if (this._midiPending && typeof this.opts.onMidiCancel === 'function')
+			this.opts.onMidiCancel();
+		this._midiPending = false;
+		this._midiError = '';
 		this._tile = null;
 		this._actionForm = null;
 		this._feedbackForm = null;
@@ -457,6 +468,7 @@ export class Inspector {
 			{ id: 'style', label: 'Style' },
 			{ id: 'action', label: 'Action' },
 			{ id: 'feedback', label: 'Feedback' },
+			{ id: 'input', label: 'Input' },
 			{ id: 'safety', label: 'Safety' },
 		];
 		const tabs = h(doc, 'div', { className: 'cb-inspector__tabs', attrs: { role: 'tablist', 'aria-label': 'Tile properties' } });
@@ -507,6 +519,7 @@ export class Inspector {
 		else if (this._tab === 'style') this._renderStyle(doc, panel, m, locked);
 		else if (this._tab === 'action') this._renderAction(doc, panel, m, locked);
 		else if (this._tab === 'feedback') this._renderFeedback(doc, panel, m, locked);
+		else if (this._tab === 'input') this._renderInput(doc, panel, m, locked);
 		else if (this._tab === 'safety') this._renderSafety(doc, panel, m, locked);
 
 		el.appendChild(panel);
@@ -966,6 +979,107 @@ export class Inspector {
 		lockable.checked = m.safety.lockable;
 		lockable.addEventListener('change', () => this._patch({ safety: { lockable: lockable.checked } }, false));
 		panel.appendChild(this._field(doc, 'Lockable', lockable, 'When the Lock button is on, all tiles are locked (data-state=locked); unlock to tap them again.'));
+	}
+
+	_renderInput (doc, panel, m, locked) {
+		const tile = this._tile;
+		const binding = tile && tile.input && tile.input.midi ? tile.input.midi : null;
+		const info = typeof this.opts.midiState === 'function'
+			? this.opts.midiState()
+			: { supported: false, reason: 'WebMIDI is not available in this editor.' };
+		const supported = !!(info && info.supported);
+
+		panel.appendChild(h(doc, 'p', {
+			className: 'cb-inspector__hint',
+			text: 'Bind a MIDI controller note or CC to this tile. The binding runs only in Run mode, not while editing.',
+		}));
+
+		const bindingText = binding ? bindingLabel(binding) : 'No MIDI control bound.';
+		panel.appendChild(this._field(doc, 'Current MIDI binding', h(doc, 'p', {
+			className: 'cb-inspector__binding' + (binding ? '' : ' cb-inspector__binding--none'),
+			text: bindingText,
+		})));
+
+		const status = h(doc, 'p', { className: 'cb-inspector__midi-status', attrs: { role: 'status' } });
+		if (this._midiError) status.textContent = this._midiError;
+		else if (this._midiPending) status.textContent = 'Move a note or CC control on your MIDI device…';
+		panel.appendChild(status);
+
+		if (!supported) {
+			const reason = (info && info.reason) || 'WebMIDI is not available in this browser.';
+			panel.appendChild(h(doc, 'button', {
+				type: 'button',
+				className: 'cb-btn cb-btn--small',
+				text: 'MIDI Learn',
+				attrs: { disabled: true, 'aria-label': 'MIDI Learn (unavailable)' },
+			}));
+			panel.appendChild(h(doc, 'p', { className: 'cb-field__help', text: reason + ' — MIDI learning is disabled.' }));
+			return;
+		}
+
+		const row = h(doc, 'div', { className: 'cb-inspector__row' });
+		const learnText = this._midiPending ? 'Cancel MIDI learn' : (binding ? 'Re-learn MIDI' : 'MIDI Learn');
+		row.appendChild(h(doc, 'button', {
+			type: 'button',
+			className: 'cb-btn cb-btn--small',
+			text: learnText,
+			attrs: { disabled: locked ? true : false, 'aria-label': learnText },
+			on: { click: () => this._onMidiLearnClick() },
+		}));
+
+		if (binding) {
+			row.appendChild(h(doc, 'button', {
+				type: 'button',
+				className: 'cb-btn cb-btn--small',
+				text: 'Forget binding',
+				attrs: { disabled: locked ? true : false, 'aria-label': 'Forget MIDI binding' },
+				on: {
+					click: () => {
+						if (this._locked || !this._tile) return;
+						if (this._midiPending && typeof this.opts.onMidiCancel === 'function')
+							this.opts.onMidiCancel();
+						this._midiPending = false;
+						this._midiError = '';
+						if (typeof this.opts.onMidiClear === 'function')
+							this.opts.onMidiClear(this._tile.id);
+					},
+				},
+			}));
+		}
+		panel.appendChild(row);
+	}
+
+	_onMidiLearnClick () {
+		if (this._locked || !this._tile) return;
+
+		if (this._midiPending) {
+			this._midiPending = false;
+			this._midiError = '';
+			if (typeof this.opts.onMidiCancel === 'function')
+				this.opts.onMidiCancel();
+			this.render();
+			return;
+		}
+
+		const tileId = this._tile.id;
+		this._midiPending = true;
+		this._midiError = '';
+		this.render();
+
+		Promise.resolve()
+			.then(() => (typeof this.opts.onMidiLearn === 'function' ? this.opts.onMidiLearn(tileId) : null))
+			.then((binding) => {
+				this._midiPending = false;
+				if (this._tile && this._tile.id === tileId)
+					this._midiError = binding ? '' : 'MIDI learn returned no binding';
+				this.render();
+			})
+			.catch((err) => {
+				this._midiPending = false;
+				if (this._tile && this._tile.id === tileId)
+					this._midiError = err && err.message ? err.message : 'MIDI learn failed';
+				this.render();
+			});
 	}
 
 	_renderFooter (doc, m, locked) {

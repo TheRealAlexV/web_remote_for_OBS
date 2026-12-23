@@ -1,0 +1,96 @@
+{
+  "id": "shockbox",
+  "name": "ShockBox",
+  "endpoint": {
+    "id": "shockbox",
+    "name": "ShockBox",
+    "baseUrl": "http://127.0.0.1:8972",
+    "via": "proxy",
+    "healthPath": "/health",
+    "pollMs": 1000
+  },
+  "actions": [
+    {
+      "name": "Wall command",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/wall/cmd", "body": {} }
+      }
+    },
+    {
+      "name": "Wall live",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/wall/live", "body": {} }
+      }
+    },
+    {
+      "name": "Wall settings",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/wall/settings", "body": {} }
+      }
+    },
+    {
+      "name": "Notifications build",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/notifications/build", "body": {} }
+      }
+    },
+    {
+      "name": "Notifications live",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/notifications/live", "body": {} }
+      }
+    },
+    {
+      "name": "Dialogs build",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/dialogs/build", "body": {} }
+      }
+    },
+    {
+      "name": "Dialogs live",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/dialogs/live", "body": {} }
+      }
+    },
+    {
+      "name": "Run schedule",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shockbox", "method": "POST", "path": "/api/schedules/{{id}}/run", "body": {} }
+      }
+    }
+  ],
+  "feedback": [
+    {
+      "name": "Wall state",
+      "binding": {
+        "adapter": "http",
+        "type": "poll",
+        "params": { "endpoint": "shockbox", "path": "/api/wall/state", "jsonPath": "$", "everyMs": 1000 }
+      }
+    },
+    {
+      "name": "Health",
+      "binding": {
+        "adapter": "http",
+        "type": "poll",
+        "params": { "endpoint": "shockbox", "path": "/health", "jsonPath": "$.ok", "everyMs": 5000 }
+      }
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "id": "ledwall",
+  "name": "LEDWall",
+  "endpoint": {
+    "id": "ledwall",
+    "name": "LEDWall",
+    "baseUrl": "http://127.0.0.1:8971",
+    "via": "proxy",
+    "healthPath": "/api/stream",
+    "pollMs": 1000
+  },
+  "actions": [
+    {
+      "name": "Update settings",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "ledwall", "method": "POST", "path": "/api/settings", "body": {} }
+      }
+    },
+    {
+      "name": "Stream status",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "ledwall", "method": "GET", "path": "/api/stream" }
+      }
+    }
+  ],
+  "feedback": [
+    {
+      "name": "Stream state",
+      "binding": {
+        "adapter": "http",
+        "type": "poll",
+        "params": { "endpoint": "ledwall", "path": "/api/stream", "jsonPath": "$", "everyMs": 1000 }
+      }
+    }
+  ]
+}

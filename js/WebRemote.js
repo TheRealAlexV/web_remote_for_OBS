@@ -2,7 +2,7 @@ import * as h from './helper.js';
 import SourceScene from './SourceScene.js';
 import SourceAudio from './SourceAudio.js';
 import SourceText, {source_name as source_name_of} from './SourceText.js';
-import ViewState, {STORAGE_KEY} from './ViewState.js';
+import ViewState, {STORAGE_KEY, matchPrefix} from './ViewState.js';
 import {scene_key as scene_key_of, input_key as input_key_of} from './keys.js';
 import Hotkeys from './input/Hotkeys.js';
 import { toast } from './core/Toast.js';
@@ -1510,6 +1510,23 @@ export default class WebRemote {
 			this.render_dash_panel();
 	}
 
+	// Hide every scene / audio item whose display name starts with prefix.
+	// Adds to the explicit hidden list via the ViewState API; never a live filter.
+	hide_by_prefix (prefix) {
+		const sceneKeys = [];
+		this.scene_names.forEach((_name, key) => sceneKeys.push(key));
+		const inputKeys = [];
+		this.input_names.forEach((_name, key) => inputKeys.push(key));
+
+		const matchedScenes = matchPrefix(prefix, sceneKeys, (key) => this.scene_names.get(key));
+		const matchedInputs = matchPrefix(prefix, inputKeys, (key) => this.input_names.get(key));
+
+		matchedScenes.forEach((key) => this.set_hidden('scenes', key, true));
+		matchedInputs.forEach((key) => this.set_hidden('audio', key, true));
+
+		return matchedScenes.length + matchedInputs.length;
+	}
+
 	render_hidden_panel (force) {
 		const panel = this.viewbar && this.viewbar.hidden_panel;
 
@@ -1525,6 +1542,48 @@ export default class WebRemote {
 
 		this.hidden_panel_sig = sig;
 		panel.textContent = '';
+
+		// prefix hide: disabled until OBS has supplied any names to match
+		const namesKnown = (this.scene_names && this.scene_names.size > 0) ||
+			(this.input_names && this.input_names.size > 0);
+		const prefixRow = h.NewElement('div', {'className': 'wr-prefix-row'});
+		const prefixInput = h.NewElement('input', {
+			'type'       : 'text',
+			'className'  : 'wr-prefix-input',
+			'placeholder': 'Hide names starting with…'
+		});
+		prefixInput.setAttribute('aria-label', 'Hide names starting with prefix');
+		prefixInput.value = this.hidden_prefix || '';
+		prefixInput.disabled = !namesKnown;
+		prefixInput.addEventListener('input', () => {
+			this.hidden_prefix = prefixInput.value;
+		}, false);
+
+		const prefixBtn = h.NewElement('button', {
+			'type'     : 'button',
+			'className': 'wr-panel-button wr-prefix-button',
+			'innerHTML': 'Hide matching'
+		});
+		prefixBtn.disabled = !namesKnown;
+		if (!namesKnown)
+			prefixBtn.setAttribute('title', 'Connect to OBS first — names are unknown until scenes or inputs arrive.');
+		prefixBtn.addEventListener('click', () => {
+			const count = this.hide_by_prefix(prefixInput.value);
+			this.hidden_prefix = prefixInput.value;
+			this.prefix_message = count
+				? 'Hid ' + count + ' item' + (count === 1 ? '' : 's') + '.'
+				: 'No items match that prefix.';
+			this.render_hidden_panel(true);
+		}, false);
+
+		prefixRow.appendChild(prefixInput);
+		prefixRow.appendChild(prefixBtn);
+		panel.appendChild(prefixRow);
+
+		const prefixStatus = h.NewElement('p', {'className': 'wr-panel-status'});
+		prefixStatus.setAttribute('role', 'status');
+		prefixStatus.textContent = this.prefix_message || '';
+		panel.appendChild(prefixStatus);
 
 		if (!items.length) {
 			panel.appendChild(h.NewElement('p', {

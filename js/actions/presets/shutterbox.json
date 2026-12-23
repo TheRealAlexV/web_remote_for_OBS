@@ -1,0 +1,69 @@
+{
+  "id": "shutterbox",
+  "name": "ShutterBox",
+  "endpoint": {
+    "id": "shutterbox",
+    "name": "ShutterBox",
+    "baseUrl": "http://127.0.0.1:47822",
+    "via": "proxy"
+  },
+  "actions": [
+    {
+      "name": "Status",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "status" } }
+      }
+    },
+    {
+      "name": "Next",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "next" } }
+      }
+    },
+    {
+      "name": "Set",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "set" } }
+      }
+    },
+    {
+      "name": "VCam",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "vcam" } }
+      }
+    },
+    {
+      "name": "Capture",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "capture" } }
+      }
+    },
+    {
+      "name": "Previews",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "previews" } }
+      }
+    },
+    {
+      "name": "Open panel",
+      "action": {
+        "adapter": "http",
+        "type": "request",
+        "params": { "endpoint": "shutterbox", "method": "POST", "path": "/", "body": { "cmd": "panel.open" } }
+      }
+    }
+  ],
+  "feedback": []
+}

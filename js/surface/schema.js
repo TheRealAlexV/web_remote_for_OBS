@@ -282,6 +282,23 @@ function normalizeTile (raw, path, seenIds, issues, fail) {
 	else if (raw.feedback !== undefined)
 		issues.push({ path: path + '.feedback', code: 'feedback-type', severity: 'warn', message: 'feedback must be an array; reset to []' });
 
+	// MIDI bindings live on the tile as tile.input = { midi: { channel, type, number } }.
+	// Only the known shape is kept; other input fields are dropped like any unknown field.
+	let inputMidi = null;
+
+	if (isPlainObject(raw.input) && isPlainObject(raw.input.midi)) {
+		const m = raw.input.midi;
+		const type = m.type === 'note' || m.type === 'cc' ? m.type : null;
+		const channel = Number(m.channel);
+		const number = Number(m.number);
+		const okChannel = Number.isInteger(channel) && channel >= 1 && channel <= 16;
+		const okNumber = Number.isInteger(number) && number >= 0 && number <= 127;
+		if (type && okChannel && okNumber)
+			inputMidi = { channel, type, number };
+		else
+			issues.push({ path: path + '.input.midi', code: 'midi-binding', severity: 'warn', message: 'invalid MIDI binding dropped' });
+	}
+
 	const tile = {
 		id,
 		type,
@@ -294,6 +311,9 @@ function normalizeTile (raw, path, seenIds, issues, fail) {
 		value,
 		feedback,
 	};
+
+	if (inputMidi)
+		tile.input = { midi: inputMidi };
 
 	if (meta)
 		tile.inert = false;

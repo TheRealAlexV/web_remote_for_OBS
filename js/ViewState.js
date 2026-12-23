@@ -17,6 +17,31 @@ const KINDS      = ['scenes', 'audio'];
 
 export const STORAGE_KEY = KEY;
 
+/**
+ * Pure prefix matcher for "Hide matching": keys whose display name starts with
+ * prefix (trimmed, case-insensitive). Unknown/blank names never match.
+ */
+export function matchPrefix (prefix, keys, nameLookup) {
+	const raw = typeof prefix === 'string' ? prefix.trim().toLowerCase() : '';
+	if (!raw)
+		return [];
+	const lookup = typeof nameLookup === 'function' ? nameLookup : () => undefined;
+	const out = [];
+	const seen = new Set();
+	for (const key of Array.isArray(keys) ? keys : []) {
+		if (typeof key !== 'string' || key === '' || seen.has(key))
+			continue;
+		const name = lookup(key);
+		if (typeof name !== 'string' || name === '')
+			continue;
+		if (name.trim().toLowerCase().startsWith(raw)) {
+			seen.add(key);
+			out.push(key);
+		}
+	}
+	return out;
+}
+
 function empty_blob () {
 	return {
 		v              : VERSION,
