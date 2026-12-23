@@ -28,6 +28,47 @@ export const STYLE_SIZES = [
 	{ value: 'lg', label: 'Large' },
 ];
 
+export const MONITOR_SOURCE_OPTIONS = [
+	{ value: 'program', label: 'Program' },
+	{ value: 'preview', label: 'Preview' },
+	{ value: 'custom', label: 'Custom source…' },
+];
+
+/**
+ * Classify a monitor tile's persisted source binding (style.source plus the
+ * legacy aliases accepted by MonitorTile.resolveMonitorSource) into the
+ * Inspector's program | preview | custom choice.
+ */
+export function normalizeMonitorSourceChoice (tile) {
+	const style = (tile && typeof tile === 'object' && tile.style && typeof tile.style === 'object') ? tile.style : {};
+	let raw = style.source;
+	if (raw === undefined || raw === null) {
+		if (style.monitorSource !== undefined)
+			raw = style.monitorSource;
+		else if (tile && tile.monitor && typeof tile.monitor === 'object' && tile.monitor.source !== undefined)
+			raw = tile.monitor.source;
+		else if (tile && tile.source !== undefined)
+			raw = tile.source;
+	}
+	raw = typeof raw === 'string' ? raw.trim() : '';
+	if (raw === 'preview')
+		return { choice: 'preview', name: '' };
+	if (raw === 'program' || raw === '')
+		return { choice: 'program', name: '' };
+	return { choice: 'custom', name: raw };
+}
+
+/** Build the tile patch for a chosen monitor source (null when custom name is empty). */
+export function monitorSourcePatch (tile, choice, name) {
+	if (choice === 'custom') {
+		const trimmed = String(name === undefined || name === null ? '' : name).trim();
+		if (!trimmed)
+			return null;
+		return { style: { source: trimmed } };
+	}
+	return { style: { source: choice === 'preview' ? 'preview' : 'program' } };
+}
+
 export const WHEN_OPTIONS = [
 	{ value: 'truthy', label: 'Value is true' },
 	{ value: 'falsy', label: 'Value is false' },
@@ -578,6 +619,58 @@ export class Inspector {
 		showLabel.checked = m.label.showLabel;
 		showLabel.addEventListener('change', () => this._patch({ style: { showLabel: showLabel.checked } }, false));
 		panel.appendChild(this._field(doc, 'Show label', showLabel));
+
+		if (this._tile && this._tile.type === 'monitor')
+			this._renderMonitorSource(doc, panel, locked);
+	}
+
+	_renderMonitorSource (doc, panel, locked) {
+		const current = normalizeMonitorSourceChoice(this._tile);
+		const select = this._select(doc, MONITOR_SOURCE_OPTIONS, current.choice, { disabled: locked, ariaLabel: 'Monitor source' });
+		select.id = 'cb_inspector_monitor_source';
+		const custom = this._input(doc, 'text', current.name, { disabled: locked, placeholder: 'Scene or source name', ariaLabel: 'Monitor custom source name' });
+		custom.id = 'cb_inspector_monitor_source_name';
+		const customField = this._field(doc, 'Custom source name', custom, 'Exact scene or source name in OBS (saved as tile.style.source).');
+		const showCustom = (on) => { customField.hidden = !on; };
+		showCustom(current.choice === 'custom');
+
+		const commitCustom = () => {
+			if (!this._tile || select.value !== 'custom')
+				return;
+			const patch = monitorSourcePatch(this._tile, 'custom', custom.value);
+			if (!patch) {
+				// No empty custom binding: revert the select to the real stored choice.
+				const actual = normalizeMonitorSourceChoice(this._tile);
+				select.value = actual.choice;
+				showCustom(actual.choice === 'custom');
+				custom.removeAttribute('aria-invalid');
+				return;
+			}
+			custom.removeAttribute('aria-invalid');
+			this._patch(patch, false);
+		};
+
+		select.addEventListener('change', () => {
+			if (!this._tile) return;
+			const choice = select.value === 'custom' ? 'custom' : (select.value === 'preview' ? 'preview' : 'program');
+			showCustom(choice === 'custom');
+			if (choice === 'custom') {
+				const patch = monitorSourcePatch(this._tile, 'custom', custom.value);
+				if (!patch) {
+					if (typeof custom.focus === 'function') custom.focus();
+					return;
+				}
+				custom.removeAttribute('aria-invalid');
+				this._patch(patch, false);
+				return;
+			}
+			const patch = monitorSourcePatch(this._tile, choice, '');
+			if (patch) this._patch(patch, false);
+		});
+		custom.addEventListener('change', commitCustom);
+
+		panel.appendChild(this._field(doc, 'Monitor source', select, 'Program, preview, or a specific scene/source name.'));
+		panel.appendChild(customField);
 	}
 
 	_renderStyle (doc, panel, m, locked) {

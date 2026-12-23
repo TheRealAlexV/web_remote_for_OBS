@@ -5,6 +5,11 @@ import {
 	clampMonitorFps,
 	clampMonitorWidth,
 } from '../../js/surface/tiles/MonitorTile.js';
+import {
+	normalizeMonitorSourceChoice,
+	monitorSourcePatch,
+	MONITOR_SOURCE_OPTIONS,
+} from '../../js/surface/Inspector.js';
 
 function makeFactory () {
 	const instances = [];
@@ -59,6 +64,26 @@ assert.equal(resolveMonitorSource({ style: { src: 'http://x/a.png' } }, { progra
 assert.equal(resolveMonitorSource({ style: { monitorSource: 'Mic' } }, {}), 'Mic');
 assert.equal(resolveMonitorSource({ monitor: { source: 'Scene A' } }, {}), 'Scene A');
 assert.equal(resolveMonitorSource({ style: { source: { name: 'Obj' } } }, {}), 'Obj');
+
+// Inspector monitor source choice (program | preview | custom) + patch shape
+assert.deepEqual(MONITOR_SOURCE_OPTIONS.map((o) => o.value), ['program', 'preview', 'custom']);
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: {} }), { choice: 'program', name: '' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { source: 'program' } }), { choice: 'program', name: '' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { source: 'preview' } }), { choice: 'preview', name: '' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { source: 'Cam 1' } }), { choice: 'custom', name: 'Cam 1' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { source: '  Scene A  ' } }), { choice: 'custom', name: 'Scene A' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { monitorSource: 'Alias' } }), { choice: 'custom', name: 'Alias' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', monitor: { source: 'Nested' } }), { choice: 'custom', name: 'Nested' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: { source: '' } }), { choice: 'program', name: '' });
+assert.deepEqual(normalizeMonitorSourceChoice(null), { choice: 'program', name: '' });
+assert.deepEqual(monitorSourcePatch({}, 'program', ''), { style: { source: 'program' } });
+assert.deepEqual(monitorSourcePatch({}, 'preview', 'ignored'), { style: { source: 'preview' } });
+assert.deepEqual(monitorSourcePatch({}, 'custom', '  Cam 2  '), { style: { source: 'Cam 2' } });
+assert.equal(monitorSourcePatch({}, 'custom', '   '), null);
+assert.equal(monitorSourcePatch({}, 'custom', undefined), null);
+// Round-trip: a custom patch classifies back to the same custom source.
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: monitorSourcePatch({}, 'custom', 'Scene B').style }), { choice: 'custom', name: 'Scene B' });
+assert.deepEqual(normalizeMonitorSourceChoice({ type: 'monitor', style: monitorSourcePatch({}, 'preview', '').style }), { choice: 'preview', name: '' });
 
 // pool lifecycle with a fake poller
 {
@@ -167,6 +192,30 @@ assert.equal(resolveMonitorSource({ style: { source: { name: 'Obj' } } }, {}), '
 	assert.equal(c.rec.statuses.at(-1), 'no-source');
 	tokenC.detach();
 	assert.equal(pool._entries.size, 0);
+	pool.destroy();
+}
+
+// Inspector-style tile update restarts polling on the new live source.
+{
+	const { factory, instances } = makeFactory();
+	const state = { program: { name: 'PGM' }, preview: { name: 'PVW' } };
+	const pool = new MonitorPool({
+		createPoller : factory,
+		getFps       : () => 8,
+		getWidth     : () => 320,
+		getSource    : (tile) => resolveMonitorSource(tile, state),
+	});
+	pool.setActive(true);
+	const tile = { id: 'mon-upd', style: { source: 'program' } };
+	const token = pool.attach(tile, recordingHandlers().handlers);
+	assert.deepEqual(instances[0].starts, [{ source: 'PGM', fps: 8, width: 320 }]);
+	token.update({ ...tile, style: monitorSourcePatch(tile, 'preview', '').style });
+	assert.equal(instances[0].stopped, 1);
+	assert.deepEqual(instances[1].starts, [{ source: 'PVW', fps: 8, width: 320 }]);
+	token.update({ ...tile, style: monitorSourcePatch(tile, 'custom', 'Cam 9').style });
+	assert.equal(instances[1].stopped, 1);
+	assert.deepEqual(instances[2].starts, [{ source: 'Cam 9', fps: 8, width: 320 }]);
+	token.detach();
 	pool.destroy();
 }
 

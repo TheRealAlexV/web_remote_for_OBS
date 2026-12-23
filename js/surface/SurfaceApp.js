@@ -821,6 +821,10 @@ export class SurfaceApp {
 			this._updateTileState(updated.id);
 		}
 
+		// Style patches can change a monitor tile's source binding.
+		if (patch && patch.style !== undefined)
+			this.syncMonitors();
+
 		if (this.pageBar && this.rootEl) this.pageBar.render();
 	}
 
