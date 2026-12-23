@@ -1,0 +1,159 @@
+/* CtrlBox design tokens. Pure custom properties, namespace --cb-*.
+   style.css defines no custom properties, so nothing collides.
+   Palette is lifted from style.css: page #222, panels #333/#444, accent teal #077,
+   program red #d00, preview green #0c0. Tally is the red/green pair.
+   Contrast notes (WCAG AA, measured): see documents/ctrlbox-ux.md section 7.
+   No gradients, blur or glow are defined here on purpose. */
+:root {
+	/* surfaces (darkest to lightest) */
+	--cb-bg: #222;
+	--cb-surface: #2d2d2d;
+	--cb-surface-2: #333;
+	--cb-surface-3: #3a3a3a;
+	--cb-surface-4: #444;
+	--cb-border: #555;
+	--cb-border-strong: #777;
+	--cb-scrim: rgba(0, 0, 0, 0.6);
+
+	/* text */
+	--cb-text: #eee;
+	--cb-text-2: #ddd;
+	--cb-text-muted: #aaa;
+	--cb-text-disabled: #888;
+	--cb-text-on-accent: #fff;
+	--cb-text-on-preview: #111;
+	--cb-text-on-warn: #111;
+
+	/* accent (one accent: teal from existing buttons) */
+	--cb-accent: #077;
+	--cb-accent-hover: #066;
+	--cb-accent-text: #4cc;
+
+	/* semantic */
+	--cb-ok: #4e4;
+	--cb-warn: #fb2;
+	--cb-danger: #ff7b7b;
+	--cb-danger-fill: #c00;
+
+	/* tally: colour is never the only signal, always pair with a text badge */
+	--cb-tally-program: #d00;
+	--cb-tally-preview: #0c0;
+	--cb-tally-off: var(--cb-surface-4);
+	--cb-tally-text-program: #fff;
+	--cb-tally-text-preview: #111;
+
+	/* tile states */
+	--cb-tile-bg: var(--cb-surface-3);
+	--cb-tile-bg-hover: var(--cb-surface-4);
+	--cb-tile-bg-pressed: #4f4f4f;
+	--cb-tile-border: var(--cb-border-strong);
+	--cb-tile-on-bg: var(--cb-accent);
+	--cb-tile-on-text: var(--cb-text-on-accent);
+	--cb-tile-armed-bg: var(--cb-warn);
+	--cb-tile-armed-text: var(--cb-text-on-warn);
+	--cb-tile-hold-fill: rgba(255, 255, 255, 0.28);
+	--cb-tile-success: var(--cb-ok);
+	--cb-tile-error: var(--cb-danger);
+	--cb-tile-disabled-bg: var(--cb-surface);
+	--cb-tile-disabled-text: var(--cb-text-disabled);
+	--cb-tile-selected: var(--cb-accent-text);
+	--cb-tile-edit-outline: var(--cb-border-strong);
+	--cb-tile-ghost-bg: rgba(68, 204, 204, 0.18);
+	--cb-tile-ghost-border: var(--cb-accent-text);
+	--cb-tile-drop-bad: var(--cb-danger);
+	--cb-grid-line: rgba(255, 255, 255, 0.07);
+	--cb-focus-ring: #fff;
+	--cb-focus-ring-inner: #000;
+
+	/* meters and faders */
+	--cb-meter-track: #1a1a1a;
+	--cb-meter-ok: #4e4;
+	--cb-meter-warn: #fb2;
+	--cb-meter-clip: #f44;
+	--cb-fader-track: #1a1a1a;
+	--cb-fader-thumb: #ddd;
+
+	/* spacing (4px base) */
+	--cb-space-1: 2px;
+	--cb-space-2: 4px;
+	--cb-space-3: 8px;
+	--cb-space-4: 12px;
+	--cb-space-5: 16px;
+	--cb-space-6: 24px;
+	--cb-space-7: 32px;
+
+	/* radii: one system. 4px controls, 6px tiles/panels, 50% only for knobs */
+	--cb-radius-sm: 3px;
+	--cb-radius: 4px;
+	--cb-radius-lg: 6px;
+	--cb-radius-round: 50%;
+
+	/* shadows: only floating things get one */
+	--cb-shadow-none: none;
+	--cb-shadow-drag: 0 6px 16px rgba(0, 0, 0, 0.5);
+	--cb-shadow-sheet: 0 -4px 16px rgba(0, 0, 0, 0.5);
+	--cb-shadow-toast: 0 2px 8px rgba(0, 0, 0, 0.5);
+
+	/* typography: keep the system stack already used by style.css */
+	--cb-font: -apple-system, "Segoe UI", sans-serif;
+	--cb-font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+	--cb-text-xs: 0.75rem;
+	--cb-text-sm: 0.875rem;
+	--cb-text-md: 1rem;
+	--cb-text-lg: 1.25rem;
+	--cb-text-xl: 1.75rem;
+	--cb-text-tally: clamp(3rem, 18vw, 9rem);
+	--cb-weight-normal: 400;
+	--cb-weight-bold: 700;
+	--cb-leading: 1.25;
+
+	/* layout */
+	--cb-cols: 12;
+	--cb-cols-mobile: 4;
+	--cb-row-h: 64px;
+	--cb-row-h-coarse: 72px;
+	--cb-gap: 8px;
+	--cb-hit-min: 44px;
+	--cb-pagebar-h: 44px;
+	--cb-statusbar-h: 44px;
+	--cb-palette-w: 220px;
+	--cb-inspector-w: 296px;
+	--cb-sheet-max-h: 70vh;
+	--cb-breakpoint-mobile: 600px; /* reference only; custom properties cannot be used in @media */
+
+	/* z-index */
+	--cb-z-canvas: 0;
+	--cb-z-tile-selected: 2;
+	--cb-z-drag: 20;
+	--cb-z-bars: 30;
+	--cb-z-sheet-scrim: 40;
+	--cb-z-sheet: 41;
+	--cb-z-toast: 50;
+	--cb-z-modal: 60;
+
+	/* motion */
+	--cb-dur-instant: 0ms;
+	--cb-dur-fast: 100ms;
+	--cb-dur: 160ms;
+	--cb-dur-slow: 240ms;
+	--cb-dur-flash: 600ms;
+	--cb-dur-armed: 3000ms; /* two-click confirm window; JS reads the same number */
+	--cb-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* Minimal helper: motion tokens collapse for users who ask for less motion. */
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--cb-dur-fast: 0ms;
+		--cb-dur: 0ms;
+		--cb-dur-slow: 0ms;
+		--cb-dur-flash: 0ms;
+	}
+}
+
+/* Touch: bigger rows so a 1-row tile is comfortably above 44px. */
+@media (pointer: coarse) {
+	:root {
+		--cb-row-h: var(--cb-row-h-coarse);
+	}
+}
