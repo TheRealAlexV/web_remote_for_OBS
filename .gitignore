@@ -4,3 +4,6 @@ archive*
 
 web_remote_for_OBS.sublime-project
 web_remote_for_OBS.sublime-workspace
+
+# Local server config may contain tokens
+server/ctrlbox.server.json
