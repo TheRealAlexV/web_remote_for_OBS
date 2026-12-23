@@ -78,13 +78,23 @@ function el (doc, tag, attrs = {}, children = []) {
 	const node = doc.createElement(tag);
 	for (const [key, value] of Object.entries(attrs)) {
 		if (value === undefined || value === null || value === false) continue;
-		if (key === 'className') node.className = value;
-		else if (key === 'text') node.textContent = value;
-		else if (key === 'dataset') Object.assign(node.dataset, value);
-		else if (key === 'on') for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
-		else if (key === 'attrs') for (const [a, v] of Object.entries(value)) if (v !== false && v !== null && v !== undefined) node.setAttribute(a, v === true ? '' : String(v));
-		else if (key in node && typeof value !== 'string') node[key] = value;
-		else node.setAttribute(key, String(value));
+		if (key === 'className') {
+			node.className = value;
+		} else if (key === 'text') {
+			node.textContent = value;
+		} else if (key === 'dataset') {
+			Object.assign(node.dataset, value);
+		} else if (key === 'on') {
+			for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
+		} else if (key === 'attrs') {
+			for (const [a, v] of Object.entries(value)) {
+				if (v !== false && v !== null && v !== undefined) node.setAttribute(a, v === true ? '' : String(v));
+			}
+		} else if (key in node && (typeof value !== 'string' || key === 'value')) {
+			node[key] = value;
+		} else {
+			node.setAttribute(key, String(value));
+		}
 	}
 	for (const child of Array.isArray(children) ? children : [children]) {
 		if (child === null || child === undefined || child === false) continue;
@@ -149,10 +159,10 @@ export class PageBar {
 	render () {
 		if (!this.el) return;
 		const doc = this._doc();
-		const el = this.el;
+		const rootEl = this.el;
 		const store = this._store();
 		const history = this._history();
-		el.textContent = '';
+		rootEl.textContent = '';
 
 		const profile = store && store.activeProfile ? store.activeProfile() : null;
 		const pages = store && store.pages ? store.pages() : [];
@@ -184,7 +194,7 @@ export class PageBar {
 						if (store.setActivePage(target.id)) {
 							if (this.opts.onPageChange) this.opts.onPageChange(target.id);
 							else this._changed({ pageId: target.id });
-							const focus = this.el.querySelector('.cb-pagetab[data-page-id="' + target.id + '"]');
+							const focus = this.rootEl.querySelector('.cb-pagetab[data-page-id="' + target.id + '"]');
 							if (focus) focus.focus();
 						}
 					},
@@ -192,7 +202,7 @@ export class PageBar {
 			});
 			tablist.appendChild(tab);
 		}
-		el.appendChild(tablist);
+		rootEl.appendChild(tablist);
 
 		const editOnly = (node) => {
 			if (!this.editing) node.hidden = true;
@@ -200,7 +210,7 @@ export class PageBar {
 		};
 
 		// + Page
-		el.appendChild(editOnly(el(doc, 'button', {
+		rootEl.appendChild(editOnly(el(doc, 'button', {
 			type: 'button', className: 'cb-btn cb-pagebar__add', text: '+ Page',
 			attrs: { title: 'Add a page' },
 			on: {
@@ -231,12 +241,12 @@ export class PageBar {
 				else this._changed();
 			}
 		});
-		el.appendChild(editOnly(el(doc, 'label', { className: 'cb-pagebar__profile-wrap' }, [
+		rootEl.appendChild(editOnly(el(doc, 'label', { className: 'cb-pagebar__profile-wrap' }, [
 			el(doc, 'span', { className: 'cb-pagebar__profile-label', text: 'Profile' }),
 			profileSelect,
 		])));
 
-		el.appendChild(editOnly(el(doc, 'button', {
+		rootEl.appendChild(editOnly(el(doc, 'button', {
 			type: 'button', className: 'cb-btn cb-btn--small cb-pagebar__profile-add', text: '+ Profile',
 			attrs: { title: 'Add a profile' },
 			on: {
@@ -253,16 +263,16 @@ export class PageBar {
 		})));
 
 		// Dashboard import + JSON import/export
-		el.appendChild(editOnly(el(doc, 'button', {
+		rootEl.appendChild(editOnly(el(doc, 'button', {
 			type: 'button', className: 'cb-btn cb-btn--small cb-pagebar__from-dash', text: 'New page from dashboard…',
 			attrs: { title: 'Create a page from a dashboard saved in this browser (wr_view)' },
 			on: { click: () => this._openDashboardDialog() },
 		})));
-		el.appendChild(editOnly(el(doc, 'button', {
+		rootEl.appendChild(editOnly(el(doc, 'button', {
 			type: 'button', className: 'cb-btn cb-btn--small cb-pagebar__import', text: 'Import',
 			on: { click: () => this._openImportDialog() },
 		})));
-		el.appendChild(editOnly(el(doc, 'button', {
+		rootEl.appendChild(editOnly(el(doc, 'button', {
 			type: 'button', className: 'cb-btn cb-btn--small cb-pagebar__export', text: 'Export',
 			on: { click: () => this._export() },
 		})));
@@ -277,8 +287,8 @@ export class PageBar {
 			attrs: { disabled: history && history.canRedo ? false : true, title: 'Redo (Ctrl+Shift+Z)' },
 			on: { click: () => this._redo() },
 		});
-		el.appendChild(editOnly(undoBtn));
-		el.appendChild(editOnly(redoBtn));
+		rootEl.appendChild(editOnly(undoBtn));
+		rootEl.appendChild(editOnly(redoBtn));
 	}
 
 	_undo () {

@@ -320,20 +320,31 @@ export function buildBinding (describe, catalogEntry, adapterId, type, rawValues
 	return { ok: true, errors: {}, binding };
 }
 
-function h (doc, tag, attrs = {}, children = []) {
+export function h (doc, tag, attrs = {}, children = []) {
 	const node = doc.createElement(tag);
 
 	for (const [key, value] of Object.entries(attrs)) {
 		if (value === undefined || value === null || value === false)
 			continue;
-		if (key === 'className') node.className = value;
-		else if (key === 'text') node.textContent = value;
-		else if (key === 'html') node.innerHTML = value; // static trusted markup only
-		else if (key === 'dataset') Object.assign(node.dataset, value);
-		else if (key === 'on') for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
-		else if (key === 'attrs') for (const [a, v] of Object.entries(value)) if (v !== false && v !== null && v !== undefined) node.setAttribute(a, v === true ? '' : String(v));
-		else if (key in node && typeof value !== 'string') node[key] = value;
-		else node.setAttribute(key, String(value));
+		if (key === 'className') {
+			node.className = value;
+		} else if (key === 'text') {
+			node.textContent = value;
+		} else if (key === 'html') {
+			node.innerHTML = value; // static trusted markup only
+		} else if (key === 'dataset') {
+			Object.assign(node.dataset, value);
+		} else if (key === 'on') {
+			for (const [ev, fn] of Object.entries(value)) node.addEventListener(ev, fn);
+		} else if (key === 'attrs') {
+			for (const [a, v] of Object.entries(value)) {
+				if (v !== false && v !== null && v !== undefined) node.setAttribute(a, v === true ? '' : String(v));
+			}
+		} else if (key in node && (typeof value !== 'string' || key === 'value')) {
+			node[key] = value;
+		} else {
+			node.setAttribute(key, String(value));
+		}
 	}
 
 	for (const child of Array.isArray(children) ? children : [children]) {

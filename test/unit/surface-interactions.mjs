@@ -494,3 +494,65 @@ function makeDoc () {
 	assert.equal(inspector.model(), null);
 	inspector.destroy();
 }
+
+
+// ---------- L6 fix: element builders apply attrs/properties (no dangling else) ----------
+{
+	const { readFileSync } = await import('node:fs');
+	const inspSrc = readFileSync(new URL('../../js/surface/Inspector.js', import.meta.url), 'utf8');
+	const barSrc = readFileSync(new URL('../../js/surface/PageBar.js', import.meta.url), 'utf8');
+	// helpers must not use a brace-less for/if inside an else-if chain
+	assert.equal(/else if \(key === 'attrs'\)\s*for\b/.test(inspSrc), false);
+	assert.equal(/else if \(key === 'attrs'\)\s*for\b/.test(barSrc), false);
+	assert.equal(/else if \(key === 'on'\)\s*for\b/.test(inspSrc), false);
+	assert.equal(/else if \(key === 'on'\)\s*for\b/.test(barSrc), false);
+	// PageBar.render must not shadow the module-level el() helper
+	assert.equal(/const el = this\.el;/.test(barSrc), false);
+
+	const { h } = await import('../../js/surface/Inspector.js');
+	const miniNode = (tag) => {
+		const node = {
+			tagName: tag.toUpperCase(), attrs: {}, children: [], listeners: {}, dataset: {},
+			className: '', textContent: '', innerHTML: '',
+			value: '', type: '', disabled: false, checked: false, selected: false,
+			setAttribute (k, v) { this.attrs[k] = String(v); },
+			getAttribute (k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+			addEventListener (ev, fn) { this.listeners[ev] = fn; },
+			appendChild (c) { this.children.push(c); return c; },
+		};
+		return node;
+	};
+	const doc = { createElement: miniNode, createTextNode: (t) => ({ text: t }) };
+
+	const select = h(doc, 'select', { className: 'cb-input', attrs: { 'aria-label': 'Action type', disabled: true } });
+	assert.equal(select.className, 'cb-input');
+	assert.equal(select.getAttribute('aria-label'), 'Action type');
+	assert.equal(select.attrs.attrs, undefined); // no bogus attrs="[object Object]"
+	assert.equal(select.getAttribute('disabled'), '');
+
+	const opt = h(doc, 'option', { value: 'scene.program', text: 'Program' });
+	assert.equal(opt.value, 'scene.program'); // option value id, not its label
+	assert.equal(opt.textContent, 'Program');
+
+	const input = h(doc, 'input', { type: 'text', value: 'hello', disabled: true, className: 'cb-input' });
+	assert.equal(input.getAttribute('type'), 'text');
+	assert.equal(input.value, 'hello');
+	assert.equal(input.disabled, true);
+	assert.equal(input.getAttribute('value'), null); // value set as a property
+
+	const checkbox = h(doc, 'input', { type: 'checkbox', checked: true });
+	assert.equal(checkbox.getAttribute('type'), 'checkbox');
+	assert.equal(checkbox.checked, true);
+
+	const data = h(doc, 'div', { dataset: { tileId: 't1' } });
+	assert.equal(data.dataset.tileId, 't1');
+
+	let clicks = 0;
+	const button = h(doc, 'button', { on: { click: () => { clicks += 1; } } });
+	button.listeners.click();
+	assert.equal(clicks, 1);
+
+	const span = h(doc, 'span', {}, ['hi', null, false]);
+	assert.equal(span.children.length, 1);
+	assert.equal(span.children[0].text, 'hi');
+}
