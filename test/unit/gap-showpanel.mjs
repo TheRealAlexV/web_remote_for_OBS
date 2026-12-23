@@ -10,6 +10,10 @@ import {
 	autopilotSceneNames,
 	formatTimerStatus,
 	formatAutopilotStatus,
+	buildSettingsExportText,
+	parseSettingsImport,
+	applySettingsImport,
+	SETTINGS_EXPORT_FILENAME,
 } from '../../js/views/ShowPanel.js';
 
 // --- duration parse / format ------------------------------------------------
@@ -119,5 +123,82 @@ const waiting = formatAutopilotStatus({
 	waitingMedia: true,
 }, true, 2);
 assert.equal(waiting, 'Running · scene Main · 1/2 · waiting for media end');
+
+// --- settings export / import ------------------------------------------------
+
+assert.equal(SETTINGS_EXPORT_FILENAME, 'ctrlbox-settings.json');
+
+const exportedDoc = {
+	endpoints: [{ id: 'e1', name: 'Local', baseUrl: 'http://10.0.0.5:8080', via: 'direct' }],
+	monitor: { fps: 4, width: 800 },
+	ftbScene: 'Black',
+	tallyName: 'Main',
+	screenshotDir: 'C:/shots',
+	dskScenes: { DSK1: 'Lower Thirds' },
+	lock: true,
+	activeMode: 'remote',
+	showTimer: { enabled: false, seconds: 30, mode: 'down' },
+	autopilot: { dwellMs: 5000, waitMediaEnd: false },
+};
+const exportedText = buildSettingsExportText(exportedDoc);
+assert.equal(JSON.parse(exportedText).tallyName, 'Main');
+assert.equal(buildSettingsExportText(null), '{}\n');
+
+// Import validation: non-JSON, arrays, empty object and files with no known
+// settings key are rejected with a message, never applied.
+assert.equal(parseSettingsImport('').ok, false);
+assert.equal(parseSettingsImport('   ').ok, false);
+assert.equal(parseSettingsImport('not json').ok, false);
+assert.equal(parseSettingsImport('[]').ok, false);
+assert.equal(parseSettingsImport('"string"').ok, false);
+assert.equal(parseSettingsImport('{}').ok, false);
+assert.equal(parseSettingsImport('{"unrelated":1}').ok, false);
+
+// Round trip: exported JSON imports back to the same normalised settings doc.
+const parsed = parseSettingsImport(exportedText);
+assert.equal(parsed.ok, true);
+assert.equal(parsed.doc.tallyName, 'Main');
+assert.equal(parsed.doc.screenshotDir, 'C:/shots');
+assert.equal(parsed.doc.ftbScene, 'Black');
+assert.deepEqual(parsed.doc.dskScenes, { DSK1: 'Lower Thirds' });
+assert.equal(parsed.doc.lock, true);
+assert.deepEqual(parsed.doc.monitor, { fps: 4, width: 800 });
+
+// Wrapper form { settings: {...} } is accepted; unknown keys are dropped and
+// missing fields get defaults.
+const wrapped = parseSettingsImport(JSON.stringify({
+	settings: { tallyName: '  Cam  ' , screenshotDir: ' D:/caps ', dskScenes: { A: 'One', '': 'x' }, bogus: 'drop' },
+}));
+assert.equal(wrapped.ok, true);
+assert.equal(wrapped.doc.tallyName, 'Cam');
+assert.equal(wrapped.doc.screenshotDir, 'D:/caps');
+assert.deepEqual(wrapped.doc.dskScenes, { A: 'One' });
+assert.equal('bogus' in wrapped.doc, false);
+assert.deepEqual(wrapped.doc.monitor, { fps: 8, width: 320 });
+assert.equal(wrapped.doc.activeMode, 'remote');
+
+// Apply replaces the whole stored doc through settings.update.
+{
+	let doc = { endpoints: [], monitor: { fps: 0, width: 640 }, ftbScene: null, tallyName: 'Old', screenshotDir: '', dskScenes: {}, lock: false, activeMode: 'remote', showTimer: { enabled: false, seconds: 30, mode: 'down' }, autopilot: { dwellMs: 5000, waitMediaEnd: false }, stale: 1 };
+	const fakeSettings = {
+		get doc () { return doc; },
+		update (fn) {
+			const draft = structuredClone(doc);
+			fn(draft);
+			doc = draft;
+		},
+	};
+	const res = applySettingsImport(fakeSettings, parsed.doc);
+	assert.equal(res.ok, true);
+	assert.equal(doc.tallyName, 'Main');
+	assert.equal(doc.screenshotDir, 'C:/shots');
+	assert.equal(doc.ftbScene, 'Black');
+	assert.equal(doc.lock, true);
+	assert.deepEqual(doc.monitor, { fps: 4, width: 800 });
+	assert.equal('stale' in doc, false);
+	assert.equal(fakeSettings.update, fakeSettings.update);
+	assert.equal(applySettingsImport(null, parsed.doc).ok, false);
+	assert.equal(applySettingsImport(fakeSettings, []).ok, false);
+}
 
 console.log('gap-showpanel: ok');

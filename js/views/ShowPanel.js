@@ -10,11 +10,64 @@
  */
 import { formatTime } from '../obs/ShowTimer.js';
 import { clampMonitorFps, clampMonitorWidth } from '../surface/tiles/MonitorTile.js';
+import { normalizeSettingsDoc } from '../core/Settings.js';
 
 export const TIMER_SECONDS_MAX = 359999;
 export const AUTOPILOT_DWELL_MS_MIN = 100;
 export const AUTOPILOT_OPTIONS_MAX_MS = 3600000;
 export const AUTOPILOT_DWELL_MS_MAX = 3600000;
+export const SETTINGS_EXPORT_FILENAME = 'ctrlbox-settings.json';
+
+const SETTINGS_IMPORT_KEYS = [
+	'endpoints', 'monitor', 'ftbScene', 'lock', 'activeMode',
+	'tallyName', 'screenshotDir', 'dskScenes', 'showTimer', 'autopilot',
+];
+
+/** Serialise the Settings document for export (whole doc, pretty JSON). */
+export function buildSettingsExportText (doc) {
+	const src = doc && typeof doc === 'object' && !Array.isArray(doc) ? doc : {};
+	return JSON.stringify(src, null, 2) + '\n';
+}
+
+/**
+ * Parse an imported settings file. Accepts either a raw settings doc or a
+ * wrapper `{ settings: {...} }`. Returns { ok, doc } or { ok: false, error }.
+ * Only known settings fields are imported; the rest are dropped.
+ */
+export function parseSettingsImport (text) {
+	if (typeof text !== 'string' || text.trim() === '')
+		return { ok: false, error: 'Empty settings file' };
+	let raw;
+	try {
+		raw = JSON.parse(text);
+	} catch (e) {
+		return { ok: false, error: 'Not valid JSON: ' + (e && e.message ? e.message : 'parse error') };
+	}
+	if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+		return { ok: false, error: 'Settings file must contain a JSON object' };
+	const inner = (raw.settings && typeof raw.settings === 'object' && !Array.isArray(raw.settings))
+		? raw.settings
+		: raw;
+	if (!SETTINGS_IMPORT_KEYS.some((key) => Object.prototype.hasOwnProperty.call(inner, key)))
+		return { ok: false, error: 'No CtrlBox settings found in file' };
+	return { ok: true, doc: normalizeSettingsDoc(inner) };
+}
+
+/** Replace the stored settings doc with a normalised imported one. */
+export function applySettingsImport (settings, doc) {
+	if (!settings || typeof settings.update !== 'function')
+		return { ok: false, error: 'Settings store unavailable' };
+	if (!doc || typeof doc !== 'object' || Array.isArray(doc))
+		return { ok: false, error: 'Invalid settings document' };
+	const clean = normalizeSettingsDoc(doc);
+	settings.update((d) => {
+		for (const key of Object.keys(d))
+			delete d[key];
+		for (const key of Object.keys(clean))
+			d[key] = clean[key];
+	});
+	return { ok: true, doc: clean };
+}
 
 function clampInt (value, lo, hi, fallback) {
 	if (value === '' || value === null || value === undefined)
@@ -200,6 +253,8 @@ export function setupShowPanel (deps = {}) {
 	const getScenes = typeof deps.getScenes === 'function' ? deps.getScenes : () => [];
 	const isConnected = typeof deps.isConnected === 'function' ? deps.isConnected : () => false;
 	const syncTimerBar = typeof deps.syncTimer === 'function' ? deps.syncTimer : () => {};
+	const getDskKeyers = typeof deps.getDskKeyers === 'function' ? deps.getDskKeyers : () => [];
+	const dsk = deps.dsk || null;
 
 	let open = false;
 	let autopilotOff = null;
@@ -494,7 +549,7 @@ export function setupShowPanel (deps = {}) {
 	// --- Autopilot ------------------------------------------------------------
 
 	const autoSec = section('cb_show_autopilot', 'Autopilot');
-	const autoHint = make('p', 'cb-show-hint', 'Cycles the program scene through the visible scene list in display order.');
+	const autoHint = make('p', 'cb-show-hint', 'Cycles the program scene through the visible scene list in display order (all scenes when none are visible).');
 	autoSec.appendChild(autoHint);
 
 	const autoRow = make('div', 'cb-show-row');
@@ -531,6 +586,268 @@ export function setupShowPanel (deps = {}) {
 	autoScenes.id = 'cb_show_auto_scenes';
 	autoSec.appendChild(autoScenes);
 	panel.appendChild(autoSec);
+
+	// --- Tally mode scene name ------------------------------------------------
+	const tallySec = section('cb_show_section_tally', 'Tally');
+	const tallyInput = make('input', 'cb-show-input');
+	tallyInput.type = 'text';
+	tallyInput.id = 'cb_show_tally_name';
+	tallyInput.placeholder = 'Scene name (empty = both buses)';
+	tallySec.appendChild(field('cb_show_tally_name', 'Tally scene name', tallyInput,
+		'Tally mode tab or ?tally=NAME in the URL; a URL ?tally overrides this setting.'));
+	panel.appendChild(tallySec);
+
+	// --- Fade-to-black scene --------------------------------------------------
+	const ftbSec = section('cb_show_section_ftb', 'Fade to black');
+	const ftbInput = make('input', 'cb-show-input');
+	ftbInput.type = 'text';
+	ftbInput.id = 'cb_show_ftb_scene';
+	ftbInput.placeholder = 'Black';
+	ftbInput.setAttribute('list', 'cb_show_ftb_scenes');
+	const ftbScenes = make('datalist');
+	ftbScenes.id = 'cb_show_ftb_scenes';
+	ftbSec.appendChild(field('cb_show_ftb_scene', 'FTB scene', ftbInput,
+		'Scene switched to on FTB; empty uses "Black". Applies to the next FTB.'));
+	ftbSec.appendChild(ftbScenes);
+	panel.appendChild(ftbSec);
+
+	// --- Screenshot save directory --------------------------------------------
+	const shotSec = section('cb_show_section_screenshot', 'Screenshots');
+	const shotInput = make('input', 'cb-show-input');
+	shotInput.type = 'text';
+	shotInput.id = 'cb_show_screenshot_dir';
+	shotInput.placeholder = 'OBS default when empty';
+	shotSec.appendChild(field('cb_show_screenshot_dir', 'Screenshot directory', shotInput,
+		'Used by STILL (screenshot.save) tiles; OBS default when empty.'));
+	panel.appendChild(shotSec);
+
+	// --- DSK default scenes ----------------------------------------------------
+	const dskSec = section('cb_show_section_dsk', 'DSK default scenes');
+	const dskNote = make('p', 'cb-show-hint', '');
+	dskNote.id = 'cb_show_dsk_note';
+	dskSec.appendChild(dskNote);
+	const dskRows = make('div', 'cb-show-dsk-rows');
+	dskRows.id = 'cb_show_dsk_rows';
+	dskSec.appendChild(dskRows);
+	panel.appendChild(dskSec);
+
+	// --- Settings export / import -----------------------------------------------
+	const settingsSec = section('cb_show_section_settings', 'Settings');
+	const settingsActions = make('div', 'cb-show-actions');
+	const exportBtn = make('button', 'cb-show-btn', 'Export settings');
+	exportBtn.type = 'button';
+	exportBtn.id = 'cb_show_settings_export';
+	const importBtn = make('button', 'cb-show-btn', 'Import settings');
+	importBtn.type = 'button';
+	importBtn.id = 'cb_show_settings_import';
+	const fileInput = make('input');
+	fileInput.type = 'file';
+	fileInput.id = 'cb_show_settings_file';
+	fileInput.accept = '.json,application/json';
+	fileInput.hidden = true;
+	settingsActions.appendChild(exportBtn);
+	settingsActions.appendChild(importBtn);
+	settingsActions.appendChild(fileInput);
+	settingsSec.appendChild(settingsActions);
+	settingsSec.appendChild(make('p', 'cb-show-hint',
+		'Exports only the CtrlBox settings document (JSON); import validates the object and replaces the stored settings.'));
+	const settingsStatus = make('p', 'cb-show-status', '');
+	settingsStatus.id = 'cb_show_settings_status';
+	settingsStatus.setAttribute('role', 'status');
+	settingsSec.appendChild(settingsStatus);
+	panel.appendChild(settingsSec);
+
+	const readGeneral = () => {
+		const d = (settings && settings.doc) || {};
+		return {
+			tallyName    : typeof d.tallyName === 'string' ? d.tallyName : '',
+			ftbScene     : typeof d.ftbScene === 'string' ? d.ftbScene : '',
+			screenshotDir: typeof d.screenshotDir === 'string' ? d.screenshotDir : '',
+			dskScenes    : (d.dskScenes && typeof d.dskScenes === 'object') ? d.dskScenes : {},
+		};
+	};
+
+	const saveDskScene = (keyer, scene) => {
+		const name = String(keyer || '').trim();
+		if (!name || !settings || typeof settings.update !== 'function')
+			return;
+		const value = typeof scene === 'string' ? scene.trim() : '';
+		settings.update((d) => {
+			const map = (d.dskScenes && typeof d.dskScenes === 'object' && !Array.isArray(d.dskScenes))
+				? { ...d.dskScenes }
+				: {};
+			if (value)
+				map[name] = value;
+			else
+				delete map[name];
+			d.dskScenes = map;
+		});
+	};
+
+	const sceneNames = () => autopilotSceneNames(getScenes());
+
+	const renderDsk = () => {
+		if (!dskRows)
+			return;
+		dskRows.textContent = '';
+		const keyers = [];
+		let raw = [];
+		try { raw = getDskKeyers(); } catch { raw = []; }
+		for (const item of Array.isArray(raw) ? raw : []) {
+			const name = typeof item === 'string'
+				? item.trim()
+				: (item && typeof item === 'object' ? String(item.name || item.dsk_name || '').trim() : '');
+			if (name && !keyers.includes(name))
+				keyers.push(name);
+		}
+		if (!keyers.length) {
+			dskNote.textContent = 'No downstream keyers available — connect OBS with the obs-downstream-keyer plugin to pick default scenes.';
+			return;
+		}
+		dskNote.textContent = 'Scene a DSK switches to when its keyer is enabled without a prior scene.';
+		const scenes = sceneNames();
+		const current = readGeneral().dskScenes;
+		for (const keyer of keyers) {
+			const sel = make('select', 'cb-show-select');
+			sel.id = 'cb_show_dsk_scene_' + keyer.replace(/[^a-z0-9_-]/gi, '_');
+			sel.dataset.dskKeyer = keyer;
+			const none = make('option', '', 'No default');
+			none.value = '';
+			sel.appendChild(none);
+			const seen = new Set(['']);
+			for (const name of scenes) {
+				if (seen.has(name))
+					continue;
+				seen.add(name);
+				const opt = make('option', '', name);
+				opt.value = name;
+				sel.appendChild(opt);
+			}
+			const selected = typeof current[keyer] === 'string' ? current[keyer] : '';
+			if (selected && !seen.has(selected)) {
+				const opt = make('option', '', selected);
+				opt.value = selected;
+				sel.appendChild(opt);
+			}
+			sel.value = selected;
+			sel.addEventListener('change', () => saveDskScene(keyer, sel.value), false);
+			dskRows.appendChild(field(sel.id, keyer, sel, ''));
+		}
+	};
+
+	const syncGeneralInputs = () => {
+		const g = readGeneral();
+		if (doc.activeElement !== tallyInput)
+			tallyInput.value = g.tallyName;
+		if (doc.activeElement !== ftbInput)
+			ftbInput.value = g.ftbScene;
+		if (doc.activeElement !== shotInput)
+			shotInput.value = g.screenshotDir;
+		ftbScenes.textContent = '';
+		const sceneSet = new Set();
+		for (const name of sceneNames()) {
+			if (sceneSet.has(name))
+				continue;
+			sceneSet.add(name);
+			const opt = make('option');
+			opt.value = name;
+			ftbScenes.appendChild(opt);
+		}
+		renderDsk();
+	};
+
+	tallyInput.addEventListener('change', () => {
+		const value = tallyInput.value.trim();
+		if (settings && typeof settings.update === 'function')
+			settings.update((d) => { d.tallyName = value; });
+		tallyInput.value = value;
+		if (typeof deps.onTallyName === 'function')
+			deps.onTallyName(value);
+	}, false);
+
+	ftbInput.addEventListener('change', () => {
+		const value = ftbInput.value.trim();
+		if (settings && typeof settings.update === 'function')
+			settings.update((d) => { d.ftbScene = value ? value : null; });
+		ftbInput.value = value;
+		if (typeof deps.onFtbScene === 'function')
+			deps.onFtbScene(value ? value : null);
+	}, false);
+
+	shotInput.addEventListener('change', () => {
+		const value = shotInput.value.trim();
+		if (settings && typeof settings.update === 'function')
+			settings.update((d) => { d.screenshotDir = value; });
+		shotInput.value = value;
+	}, false);
+
+	const setSettingsStatus = (message, isError) => {
+		settingsStatus.textContent = message || '';
+		settingsStatus.classList.toggle('cb-show-status--error', isError === true);
+	};
+
+	exportBtn.addEventListener('click', () => {
+		try {
+			const text = buildSettingsExportText(settings && settings.doc ? settings.doc : {});
+			const blob = new Blob([text], { type: 'application/json' });
+			const url = URL.createObjectURL(blob);
+			const a = doc.createElement('a');
+			a.href = url;
+			a.download = SETTINGS_EXPORT_FILENAME;
+			a.style.display = 'none';
+			doc.body.appendChild(a);
+			a.click();
+			doc.body.removeChild(a);
+			window.setTimeout(() => { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }, 1000);
+			setSettingsStatus('Exported ' + SETTINGS_EXPORT_FILENAME, false);
+		} catch (err) {
+			const message = 'Export failed: ' + (err && err.message ? err.message : String(err));
+			setSettingsStatus(message, true);
+			toast(message, 'error');
+		}
+	}, false);
+
+	importBtn.addEventListener('click', () => {
+		fileInput.value = '';
+		if (typeof fileInput.click === 'function')
+			fileInput.click();
+	}, false);
+
+	fileInput.addEventListener('change', () => {
+		const file = fileInput.files && fileInput.files[0];
+		if (!file)
+			return;
+		Promise.resolve(typeof file.text === 'function' ? file.text() : '').then((text) => {
+			const parsed = parseSettingsImport(text);
+			if (!parsed.ok) {
+				setSettingsStatus(parsed.error, true);
+				toast('Settings import: ' + parsed.error, 'error');
+				return;
+			}
+			const applied = applySettingsImport(settings, parsed.doc);
+			if (!applied.ok) {
+				setSettingsStatus(applied.error, true);
+				toast('Settings import: ' + applied.error, 'error');
+				return;
+			}
+			setSettingsStatus('Imported settings', false);
+			toast('Settings imported', 'info');
+			if (typeof deps.onSettingsApplied === 'function') {
+				try { deps.onSettingsApplied(applied.doc); } catch (e) { /* ignore */ }
+			}
+			syncGeneralInputs();
+			renderAuto();
+			renderTimerState();
+		}).catch((err) => {
+			const message = 'Import failed: ' + (err && err.message ? err.message : String(err));
+			setSettingsStatus(message, true);
+			toast(message, 'error');
+		});
+	}, false);
+
+	const dskListener = dsk && typeof dsk.on === 'function'
+		? dsk.on('change', () => { if (open) renderDsk(); })
+		: null;
 
 	const applyAutoOptionsToInstance = (opts) => {
 		if (!autopilot) return;
@@ -635,6 +952,7 @@ export function setupShowPanel (deps = {}) {
 		fpsInput.value = String(mon.fps);
 		widthInput.value = String(mon.width);
 		syncTimerInputs();
+		syncGeneralInputs();
 		renderAuto();
 	};
 
@@ -690,6 +1008,9 @@ export function setupShowPanel (deps = {}) {
 			if (typeof autopilotOff === 'function') {
 				try { autopilotOff(); } catch { /* ignore */ }
 				autopilotOff = null;
+			}
+			if (typeof dskListener === 'function') {
+				try { dskListener(); } catch { /* ignore */ }
 			}
 		},
 	};

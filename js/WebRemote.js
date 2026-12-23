@@ -113,8 +113,9 @@ export default class WebRemote {
 		this.stream_button    = document.getElementById('stream_button');
 		this.recording_button = document.getElementById('recording_button');
 		this.rec_pause_button = document.getElementById('rec_pause_button');
+		this.stream_armed     = false;
 
-		this.stream_button.addEventListener(   'click', this.toggle_streaming.bind(this));
+		this.stream_button.addEventListener(   'click', this.click_stream_button.bind(this));
 		this.recording_button.addEventListener('click', this.toggle_recording.bind(this));
 		this.rec_pause_button.addEventListener('click', this.toggle_rec_pause.bind(this));
 
@@ -212,11 +213,21 @@ export default class WebRemote {
 			this.scenes[name].pause_update();
 		}
 
-		// TODO loop over audio sources as well
+		// TODO replaced: audio rows own their poll chains; stop every one so a
+		// disconnected mixer cannot keep firing requests at a closed socket.
+		if (Array.isArray(this.audio_list)) {
+			for (const source of this.audio_list) {
+				if (source && typeof source.pause_update === 'function') {
+					try { source.pause_update(); } catch { /* ignore */ }
+				}
+			}
+		}
 	}
 
 	is_connection_open () {
-		// TODO return true if connected but false if in the midst of scenecollection or profile change
+		// obs-websocket keeps this socket open during scene-collection/profile
+		// switches and exposes no "changing" flag on the client, so CtrlBox only
+		// reports socket connectivity here.
 		return wrc.isConnected;
 	}
 
@@ -402,6 +413,15 @@ export default class WebRemote {
 			this.ctrlbox.switcherPane.refresh();
 	}
 
+	refresh_media_pane () {
+		const pane = this.ctrlbox && this.ctrlbox.mediaPane;
+		if (!pane || typeof pane.refresh !== 'function')
+			return;
+		try {
+			Promise.resolve(pane.refresh()).catch(() => {});
+		} catch { /* media refresh stays best-effort */ }
+	}
+
 	// the live sequence the store arranges, filtered down to what is visible
 	apply_scene_curation () {
 		const keyed = this.raw_scenes.map((scene) => ({ scene: scene, key: this.scene_key(scene) }));
@@ -425,6 +445,21 @@ export default class WebRemote {
 
 		this.update_scene_list();
 		this.render_view_bar();
+	}
+
+	/**
+	 * Scenes the user has left visible in ViewState, in OBS order, for UI that
+	 * says "visible scene list" (autopilot, Show dialog pickers). Falls back to
+	 * every scene when none has been curated or all are hidden.
+	 */
+	visibleScenes () {
+		const all = Array.isArray(this.raw_scenes) ? this.raw_scenes : [];
+		if (!all.length)
+			return [];
+		if (!this.view || typeof this.view.visible !== 'function')
+			return all.slice();
+		const visible = all.filter((scene) => scene && this.view.visible('scenes', this.scene_key(scene)));
+		return visible.length ? visible : all.slice();
 	}
 
 	update_scene_list () {
@@ -577,6 +612,7 @@ export default class WebRemote {
 		// a new input may be an audio-capable one, and it changes the kind map
 		this.clear_input_kinds();
 		this.update_audio_list().catch(this.log_async_error);
+		this.refresh_media_pane();
 	}
 
 	on_source_destroyed (e) {
@@ -584,12 +620,14 @@ export default class WebRemote {
 		// opted-in source gets the styling controls at all
 		this.clear_input_kinds();
 		this.update_audio_list().catch(this.log_async_error);
+		this.refresh_media_pane();
 	}
 
 	on_source_renamed (e) {
 		// names changed, so the audio list labels and the kind map are stale
 		this.clear_input_kinds();
 		this.update_audio_list().catch(this.log_async_error);
+		this.refresh_media_pane();
 
 		// a pane bound to the old name can no longer write to that source: say
 		// so rather than letting it reject every write in silence
@@ -2046,6 +2084,51 @@ export default class WebRemote {
 		document.getElementById('status_checklist').classList.toggle('good', count_checked == check_items.length);
 	}
 
+	click_stream_button () {
+		const c = this.ctrlbox;
+		const registry = c && c.registry;
+		const settings = c && (c.settingsView || c.settings);
+		if (!registry || typeof registry.run !== 'function') {
+			this.toggle_streaming();
+			return;
+		}
+		const ctx = {
+			wrc,
+			settings,
+			tile: {
+				id    : 'btn_stream',
+				label : 'Stream',
+				safety: { confirm: 'twoClick' },
+			},
+			toast: (message, level) => {
+				try { toast(message || 'Stream action failed', level || 'info'); } catch { /* ignore */ }
+			},
+			setArmed: (_tileId, armed) => {
+				this.stream_armed = !!armed;
+				this.update_stream_rec_status();
+			},
+		};
+		Promise.resolve(registry.run({ adapter: 'obs', type: 'stream.toggle', params: {} }, ctx))
+			.then((result) => {
+				if (result && result.pending && result.armed) {
+					this.stream_armed = true;
+					this.update_stream_rec_status();
+					return;
+				}
+				if (result && result.ok === false) {
+					this.stream_armed = false;
+					this.update_stream_rec_status();
+				}
+			})
+			.catch((err) => {
+				this.stream_armed = false;
+				this.update_stream_rec_status();
+				try {
+					toast('Stream: ' + (err && err.message ? err.message : String(err)), 'error');
+				} catch { /* ignore */ }
+			});
+	}
+
 	toggle_streaming () {
 		if (this.streaming)
 			this.stop_streaming();
@@ -2125,6 +2208,9 @@ export default class WebRemote {
 			stream_button_text = 'Starting stream...';
 		else if (this.stream_stopping)
 			stream_button_text = 'Stopping stream...';
+		else if (this.stream_armed)
+			stream_button_text = 'Click again to confirm';
+		this.stream_button.classList.toggle('armed', !!this.stream_armed);
 		document.getElementById('stream_button_text').innerHTML = stream_button_text;
 		
 		// recording button
@@ -2334,6 +2420,10 @@ export default class WebRemote {
 		if (layers_root && ctrlbox.layersPane)
 			ctrlbox.layersPane.mount(layers_root);
 
+		const media_root = doc.getElementById('cb_media_root');
+		if (media_root && ctrlbox.mediaPane)
+			ctrlbox.mediaPane.mount(media_root);
+
 		// Surface builder canvas (its section is hidden unless Surface mode).
 		const surface_root = doc.getElementById('cb_surface');
 		if (surface_root && ctrlbox.surfaceApp && !ctrlbox.surfaceApp.rootEl)
@@ -2392,6 +2482,14 @@ export default class WebRemote {
 				c.surfaceApp.syncMonitors();
 			if (persist && next !== 'tally' && c.settings)
 				c.settings.update((d) => { d.activeMode = next; });
+			if (next === 'tally' && c.tally) {
+				// ?tally=NAME in the URL wins; otherwise the Show dialog setting.
+				const fromUrl = c.tallyParam !== null && c.tallyParam !== undefined;
+				const name = fromUrl
+					? (c.tallyParam || null)
+					: ((c.settings && c.settings.doc && c.settings.doc.tallyName) || null);
+				c.tally.setName(name);
+			}
 			if (typeof c.syncMeterDemand === 'function')
 				c.syncMeterDemand();
 		}

@@ -1798,6 +1798,7 @@ CtrlBox L8 glue: mode tabs, surface/tally visibility, stats chips
 
 #cb_mode_remote[aria-pressed="true"],
 #cb_mode_surface[aria-pressed="true"],
+#cb_mode_tally[aria-pressed="true"],
 #cb_btn_edit[aria-pressed="true"],
 #cb_btn_lock[aria-pressed="true"] {
 	background-color: var(--cb-accent);
@@ -1871,8 +1872,27 @@ body.cb-mode-surface #cb_remote_panes {
 	display: none !important;
 }
 
-/* Tally mode is the full-screen tally page only. */
-body.cb-mode-tally .status-list,
+/* Tally mode is the full-screen tally page; the status bar shrinks to the
+   mode tabs so Remote/Surface stay one click away. */
+body.cb-mode-tally .status-list {
+	display: flex;
+	position: fixed;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: 44px;
+	z-index: 60;
+	background-color: var(--cb-surface-2);
+}
+
+body.cb-mode-tally .status-list > *:not(#cb_modes) {
+	display: none !important;
+}
+
+body.cb-mode-tally #cb_tally {
+	top: 44px;
+}
+
 body.cb-mode-tally #status_edit_list,
 body.cb-mode-tally .wr-view-bar,
 body.cb-mode-tally .scene-box,
